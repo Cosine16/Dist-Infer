@@ -1,0 +1,9 @@
+on post-fs-data
+    mkdir /data/vendor/field-network 0700 root root
+
+service fieldnet_config /system/bin/sh /data/vendor/field-network/bin/fieldnetctl serve
+    class late_start
+    user root
+    group root
+    seclabel u:r:su:s0
+    restart_period 10

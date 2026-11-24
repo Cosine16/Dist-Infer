@@ -1,0 +1,3 @@
+#!/system/bin/sh
+export CLASSPATH=/data/vendor/field-network/bin/fieldnet.apk
+exec /system/bin/app_process /system/bin org.rk3566.fieldnet.Broker "$@"
