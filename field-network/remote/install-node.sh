@@ -18,8 +18,10 @@ printf '%s  %s\n' "$digest" "$stage/archive.tgz" | sha256sum --check --status ||
     echo 'Release SHA-256 mismatch' >&2; exit 1;
 }
 prefix=tailscale_${version}_arm64
-tar xzf "$stage/archive.tgz" -C "$stage" "$prefix/tailscale" "$prefix/tailscaled"
+tar --no-same-owner -xzf "$stage/archive.tgz" -C "$stage" "$prefix/tailscale" "$prefix/tailscaled"
 for bin in tailscale tailscaled; do
+    test ! -L "$stage/$prefix/$bin"
+    test "$(stat -c %u:%g "$stage/$prefix/$bin")" = 0:0
     chmod 0755 "$stage/$prefix/$bin"
     test "$("$stage/$prefix/$bin" --version | head -n1)" = "$version"
 done
@@ -29,5 +31,9 @@ if test -d "$base/$version"; then
 else
     mv -T "$stage/$prefix" "$base/$version"
 fi
+for item in "$base/$version" "$base/$version/tailscale" "$base/$version/tailscaled"; do
+    test ! -L "$item"
+    test "$(stat -c %u:%g:%a "$item")" = 0:0:755
+done
 ln -s "$version" "$stage/current"
 mv -Tf "$stage/current" "$base/current"

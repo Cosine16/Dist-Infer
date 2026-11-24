@@ -6,5 +6,5 @@ service rk3566_tailscale /system/bin/chroot /data/ubuntu /bin/sh /opt/field-tail
     disabled
     restart_period 20
 
-on property:init.svc.rk3566_sshd=running
+on property:sys.boot_completed=1
     start rk3566_tailscale

@@ -12,11 +12,12 @@ import sys
 
 def read_card(directory, public_key):
     config = json.loads((directory / "config.json").read_bytes())
-    with (directory / "hotspot.psk").open("rb") as stream:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(directory / "hotspot.psk", flags), "rb") as stream:
         attrs = os.fstat(stream.fileno())
-        if not stat.S_ISREG(attrs.st_mode) or attrs.st_mode & 0o007:
+        if not stat.S_ISREG(attrs.st_mode) or attrs.st_uid != 0 or attrs.st_mode & 0o077 or attrs.st_size > 65:
             raise ValueError("secret permissions")
-        password = stream.read().rstrip(b"\r\n")
+        password = stream.read(66).rstrip(b"\r\n")
     if not 8 <= len(password) <= 63 or not all(32 <= c <= 126 for c in password):
         raise ValueError("secret format")
     ssid = config["hotspotSsid"]

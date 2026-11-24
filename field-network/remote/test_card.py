@@ -35,9 +35,18 @@ class CardTests(unittest.TestCase):
                 card.read_card(root, key)
             if os.name == "posix":
                 secret.write_text("sample-only")
-                secret.chmod(0o644)
+                secret.chmod(0o660)
                 with self.assertRaises(ValueError):
                     card.read_card(root, key)
+
+            secret.chmod(0o600)
+            secret.write_bytes(b"x" * 4096)
+            with self.assertRaises(ValueError):
+                card.read_card(root, key)
+            secret.unlink()
+            secret.symlink_to(key)
+            with self.assertRaises(OSError):
+                card.read_card(root, key)
 
     @patch.object(card.subprocess, "run")
     def test_tail_requires_online_assigned_address(self, run):
