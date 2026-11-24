@@ -1,0 +1,18 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<title>现场连接卡 {{device}}</title>
+<style>
+*{box-sizing:border-box}body{font:16px system-ui,sans-serif;color:#172330;margin:2rem}
+article{max-width:100mm;border:1px dashed #566675;padding:5mm;overflow-wrap:anywhere}
+h1{font-size:1.3em;margin:0 0 4mm}dl{margin:0}dt{font-weight:bold;margin-top:2mm}
+dd{margin:0}code{white-space:pre-wrap;font-family:Consolas,monospace}
+@page{margin:10mm}@media print{body{margin:0;font-size:10pt}article{break-inside:avoid}}
+</style><article><h1>现场 SSH 连接卡</h1><dl>
+<dt>设备编号 / 凭据版本</dt><dd>{{device}} / {{credentialVersion}}</dd>
+<dt>热点 SSID / 口令</dt><dd><code>{{ssid}}</code><br><code>{{password}}</code></dd>
+<dt>有线备用地址</dt><dd><code>{{fallback}}</code></dd>
+<dt>热点网关</dt><dd>连接上述热点，运行 <code>ipconfig</code>，使用无线局域网适配器的 IPv4 默认网关。</dd>
+<dt>Tailscale 节点 / 地址</dt><dd>{{tail}}</dd>
+<dt>Ubuntu OpenSSH · TCP 22</dt><dd>使用已登记公钥对应的私钥，以 root 登录。首次连接核对 ED25519 指纹。</dd>
+<dt>SSH 主机指纹</dt><dd><code>{{fingerprint}}</code></dd>
+<dt>配置版本 / 发放时间 UTC</dt><dd>{{revision}} / {{issued}}</dd>
+</dl></article></html>

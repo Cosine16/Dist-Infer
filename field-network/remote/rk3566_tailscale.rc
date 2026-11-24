@@ -1,0 +1,10 @@
+service rk3566_tailscale /system/bin/chroot /data/ubuntu /bin/sh /opt/field-tailscale/start-node.sh
+    class late_start
+    user root
+    group root inet net_admin net_raw
+    seclabel u:r:su:s0
+    disabled
+    restart_period 20
+
+on property:init.svc.rk3566_sshd=running
+    start rk3566_tailscale
