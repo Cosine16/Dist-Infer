@@ -1,0 +1,12 @@
+@startuml
+[*] --> STA
+STA --> AP : 有线断开或 DHCP 超时\n等待至少 45 秒且无认证会话
+AP --> AP : 会话在线或无已存网络
+AP --> Retry : 空闲 300 秒且存在候选网络
+Retry --> AP : 关联失败或超时
+Retry --> STA : 关联成功，重置等待窗口
+note right of AP
+有线备用地址独立维护
+切换前复核会话
+end note
+@enduml
