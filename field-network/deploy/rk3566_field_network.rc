@@ -1,0 +1,10 @@
+service rk3566_field_network /data/vendor/field-network/bin/field-networkd --run
+    class late_start
+    disabled
+    user root
+    group root
+    seclabel u:r:su:s0
+    restart_period 10
+
+on property:sys.boot_completed=1
+    start rk3566_field_network
