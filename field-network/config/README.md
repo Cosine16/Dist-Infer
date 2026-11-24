@@ -26,6 +26,8 @@ apk=/data/vendor/field-network/bin/fieldnet.apk
 /system/bin/sh /data/vendor/field-network/bin/fieldnetctl get
 ```
 
+本板从 Ubuntu SSH root 会话可运行 `chroot /proc/1/root /system/bin/sh /data/vendor/field-network/bin/fieldnetctl get`。启动器在缺少 BOOTCLASSPATH 时从 Android 镜像自带的 /init.environ.rc 加载 ART 所需路径。本次板端验证中 CLI 和 APK 均读到版本 1，非授权 UID 无法读取，旧版本和网段重叠写入均被拒绝，活动配置字节保持一致。
+
 init 在导入 rc 后按 late_start 类启动 fieldnet_config。现场策略与 SSH 生命周期属于原生守护进程。Java 配置服务保持本地监听并额外占用一份 ART 进程内存，需在板端测量。界面仅在打开或点击刷新时读取状态。状态缺失时配置仍可单独读取。
 
 ## 配置与并发

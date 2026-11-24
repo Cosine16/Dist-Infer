@@ -1,3 +1,18 @@
 #!/system/bin/sh
+# A shell entered from the Ubuntu chroot lacks Android init's ART paths.
+if [ -z "$BOOTCLASSPATH" ] && [ -r /init.environ.rc ]; then
+    while read -r action name value; do
+        [ "$action" = export ] || continue
+        case "$name" in
+            ANDROID_ROOT|ANDROID_ASSETS|ANDROID_DATA|ANDROID_STORAGE|ANDROID_ART_ROOT|ANDROID_I18N_ROOT|ANDROID_TZDATA_ROOT|BOOTCLASSPATH|DEX2OATBOOTCLASSPATH|SYSTEMSERVERCLASSPATH)
+                export "$name=$value"
+                ;;
+        esac
+    done < /init.environ.rc
+fi
+if [ -z "$BOOTCLASSPATH" ] || [ -z "$ANDROID_DATA" ]; then
+    echo 'Android runtime paths unavailable' >&2
+    exit 1
+fi
 export CLASSPATH=/data/vendor/field-network/bin/fieldnet.apk
 exec /system/bin/app_process /system/bin org.rk3566.fieldnet.Broker "$@"
