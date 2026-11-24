@@ -309,7 +309,7 @@ std::string Platform::serviceAp(const Config& c,const Observation& s) {
     if(p.ip-lo > hi-p.ip) hi=p.ip-1; else lo=p.ip+1;
     Strings args{bin+"dnsmasq","--keep-in-foreground","--conf-file=/dev/null","--port=0","--bind-interfaces",
                  "--interface="+s.apInterface,"--except-interface=lo","--dhcp-authoritative","--pid-file=",
-                 "--dhcp-leasefile="+std::string(stateDir)+"dhcp.leases","--dhcp-option=3","--dhcp-option=6",
+                 "--dhcp-leasefile="+std::string(stateDir)+"dhcp.leases","--dhcp-option=3,"+gateway,"--dhcp-option=6",
                  "--dhcp-range="+ipString(lo)+","+ipString(hi)+","+ipString(p.mask)+",1h"};
     pid_t parent=getpid(); dhcpPid=fork();
     if(dhcpPid==0) {

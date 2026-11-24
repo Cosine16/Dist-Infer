@@ -3,19 +3,21 @@
 param(
     [Parameter(Mandatory)][string] $IdentityFile,
     [Parameter(Mandatory)][string] $KnownHosts,
-    [ipaddress] $BoardAddress = '192.168.137.203'
+    [ipaddress] $BoardAddress = '192.168.137.203',
+    [string] $HostKeyAlias
 )
 $ErrorActionPreference = 'Stop'
 $VerbosePreference = 'SilentlyContinue'
 $DebugPreference = 'SilentlyContinue'
 if (-not $IsWindows) { throw 'Run from the Windows maintenance PC.' }
 $wired = $BoardAddress.ToString()
+if (!$HostKeyAlias) { $HostKeyAlias = $wired }
 $pinFile = (Resolve-Path -LiteralPath $KnownHosts).ProviderPath
 $ssh = @('-T', '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-oStrictHostKeyChecking=yes',
     '-oGlobalKnownHostsFile=none', "-oUserKnownHostsFile=`"$pinFile`"",
-    '-oUpdateHostKeys=no', '-oHostKeyAlgorithms=ssh-ed25519', "-oHostKeyAlias=$wired",
+    '-oUpdateHostKeys=no', '-oHostKeyAlgorithms=ssh-ed25519', "-oHostKeyAlias=$HostKeyAlias",
     '-oConnectTimeout=6', '-i', (Resolve-Path -LiteralPath $IdentityFile).ProviderPath)
-$pinLines = @(& ssh-keygen -F $wired -f $pinFile)
+$pinLines = @(& ssh-keygen -F $HostKeyAlias -f $pinFile)
 if ($LASTEXITCODE) { throw 'The supplied known_hosts has no entry for the wired address.' }
 $pins = @(foreach ($line in $pinLines) {
     if ($line -match '^\S+\s+ssh-ed25519\s+(\S+)') {

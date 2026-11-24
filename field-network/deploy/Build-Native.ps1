@@ -13,7 +13,7 @@ foreach ($tool in $cmake, $ninja, $toolchain) {
     if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Missing tool: $tool" }
 }
 
-& $cmake -S (Join-Path $PSScriptRoot '../native') -B $OutputDirectory -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DANDROID_ABI=arm64-v8a' '-DANDROID_PLATFORM=android-30' '-DCMAKE_BUILD_TYPE=RelWithDebInfo'
+& $cmake -S (Join-Path $PSScriptRoot '../native') -B $OutputDirectory -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DANDROID_ABI=arm64-v8a' '-DANDROID_STL=c++_static' '-DANDROID_PLATFORM=android-30' '-DCMAKE_BUILD_TYPE=RelWithDebInfo'
 if ($LASTEXITCODE) { throw 'CMake configure failed' }
 & $cmake --build $OutputDirectory --parallel 2
 if ($LASTEXITCODE) { throw 'Native build failed' }
