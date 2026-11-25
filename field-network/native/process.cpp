@@ -37,29 +37,41 @@ bool DrainOutput(int descriptor, CommandResult* result) {
 
 ChildProcess::ChildProcess(pid_t pid) noexcept : pid_(pid > 0 ? pid : -1) {}
 
-ChildProcess::~ChildProcess() noexcept { Stop(); }
+ChildProcess::ChildProcess(pid_t pid, ChildProcessStopper& stopper) noexcept
+    : pid_(pid > 0 ? pid : -1), stopper_(&stopper) {}
+
+ChildProcess::~ChildProcess() noexcept {
+  if (Stop()) return;
+  constexpr char kDiagnostic[] =
+      "field-networkd: failed to stop or reap an owned child; process may "
+      "remain\n";
+  (void)write(STDERR_FILENO, kDiagnostic, sizeof(kDiagnostic) - 1);
+}
 
 ChildProcess::ChildProcess(ChildProcess&& other) noexcept
     : pid_(other.pid_),
       wait_status_(other.wait_status_),
-      wait_status_valid_(other.wait_status_valid_) {
+      wait_status_valid_(other.wait_status_valid_),
+      stopper_(other.stopper_) {
   other.Clear();
 }
 
-ChildProcess& ChildProcess::operator=(ChildProcess&& other) noexcept {
-  if (this == &other) return *this;
-  Stop();
-  pid_ = other.pid_;
-  wait_status_ = other.wait_status_;
-  wait_status_valid_ = other.wait_status_valid_;
-  other.Clear();
-  return *this;
+bool ChildProcess::ReplaceWith(ChildProcess&& replacement) noexcept {
+  if (this == &replacement) return true;
+  if (!Stop()) return false;
+  pid_ = replacement.pid_;
+  wait_status_ = replacement.wait_status_;
+  wait_status_valid_ = replacement.wait_status_valid_;
+  stopper_ = replacement.stopper_;
+  replacement.Clear();
+  return true;
 }
 
 void ChildProcess::Clear() noexcept {
   pid_ = -1;
   wait_status_ = 0;
   wait_status_valid_ = false;
+  stopper_ = nullptr;
 }
 
 ChildState ChildProcess::Poll() noexcept {
@@ -102,6 +114,11 @@ bool ChildProcess::Wait() noexcept {
 
 bool ChildProcess::Stop() noexcept {
   if (pid_ <= 0) return true;
+  if (stopper_) {
+    if (!stopper_->Stop(pid_)) return false;
+    Clear();
+    return true;
+  }
   ChildState state = Poll();
   if (state == ChildState::kError) return false;
   if (pid_ <= 0) return true;

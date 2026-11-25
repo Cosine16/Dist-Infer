@@ -156,11 +156,12 @@ std::string WirelessRecovery::ServiceHotspot(const Config& config,
 }
 
 bool WirelessRecovery::StopHotspot(const Config& config) {
+  if (!operations_.SessionsIdle()) return false;
+  if (!operations_.StopHotspotDhcp()) return false;
   if (!operations_.SessionsIdle() ||
       !CommandSucceeded(RunWifi({"stop-softap"}))) {
     return false;
   }
-  if (!operations_.StopHotspotDhcp()) return false;
   ForwardGuard(config.wifi_interface, false);
   // The radio may retain its AP address across mode changes.
   std::vector<std::string> candidates{config.hotspot_cidr};

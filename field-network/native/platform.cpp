@@ -245,14 +245,14 @@ bool AndroidWirelessOperations::StartHotspotDhcp(
     _exit(127);
   }
   if (child < 0) return false;
-  hotspot_dhcp_ = ChildProcess(child);
+  if (!hotspot_dhcp_.ReplaceWith(ChildProcess(child))) return false;
   hotspot_dhcp_network_ = network;
   return true;
 }
 
 bool AndroidWirelessOperations::StopHotspotDhcp() {
   if (!hotspot_dhcp_.Stop()) return false;
-  hotspot_dhcp_ = ChildProcess{};
+  if (!hotspot_dhcp_.ReplaceWith(ChildProcess{})) return false;
   hotspot_dhcp_network_.clear();
   return true;
 }

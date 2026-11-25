@@ -24,6 +24,19 @@
   } while (false)
 
 namespace {
+class FakeChildStopper final : public ChildProcessStopper {
+ public:
+  bool Stop(pid_t pid) noexcept override {
+    ++calls_;
+    last_pid_ = pid;
+    return result_;
+  }
+
+  bool result_ = true;
+  int calls_ = 0;
+  pid_t last_pid_ = -1;
+};
+
 std::string ReadText(const std::string& path) {
   std::ifstream input(path);
   return std::string(std::istreambuf_iterator<char>(input),
@@ -148,10 +161,55 @@ void TestChildren() {
     for (;;) pause();
   }
   ChildProcess reassigned(pid);
-  reassigned = std::move(completed);
+  CHECK(reassigned.ReplaceWith(std::move(completed)));
   CHECK(reassigned.Wait());
   CHECK(reassigned.ExitCode() == 11);
   CHECK(!completed.IsOwned());
+}
+
+void TestChildReplacementFailures() {
+  FakeChildStopper stopper;
+  {
+    ChildProcess original(101, stopper);
+    ChildProcess moved(std::move(original));
+    CHECK(!original.IsOwned());
+    CHECK(moved.Get() == 101);
+    CHECK(stopper.calls_ == 0);
+    CHECK(moved.Stop());
+  }
+
+  stopper.result_ = false;
+  ChildProcess destination(201, stopper);
+  ChildProcess replacement(202, stopper);
+  CHECK(!destination.ReplaceWith(std::move(replacement)));
+  CHECK(destination.Get() == 201);
+  CHECK(replacement.Get() == 202);
+  CHECK(stopper.last_pid_ == 201);
+  stopper.result_ = true;
+  CHECK(destination.Stop());
+  CHECK(replacement.Stop());
+
+  ChildProcess replaced(301, stopper);
+  ChildProcess next(302, stopper);
+  stopper.calls_ = 0;
+  stopper.last_pid_ = -1;
+  CHECK(replaced.ReplaceWith(std::move(next)));
+  CHECK(stopper.calls_ == 1);
+  CHECK(stopper.last_pid_ == 301);
+  CHECK(replaced.Get() == 302);
+  CHECK(!next.IsOwned());
+  CHECK(replaced.Stop());
+
+  stopper.result_ = false;
+  stopper.calls_ = 0;
+  {
+    ChildProcess destructed(401, stopper);
+    CHECK(destructed.IsOwned());
+  }
+  // Destruction makes one best-effort cleanup attempt and reports its failure.
+  CHECK(stopper.calls_ == 1);
+  CHECK(stopper.last_pid_ == 401);
+  stopper.result_ = true;
 }
 
 void TestCommands() {
@@ -184,6 +242,7 @@ int main() {
   TestDescriptors();
   TestTemporaryFiles(directory);
   TestChildren();
+  TestChildReplacementFailures();
   TestCommands();
   unlink((directory + "/state.json").c_str());
   unlink((directory + "/exclusive").c_str());

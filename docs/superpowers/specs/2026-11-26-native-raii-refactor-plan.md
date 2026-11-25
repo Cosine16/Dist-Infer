@@ -126,7 +126,7 @@ The initial planning stage inspected tests and build configuration without execu
 ### 最终的五个业务模块
 
 - `WiredRecovery`（`wired_recovery.hpp/.cpp`）协调有线初始化、有线策略、备用地址及租约生命周期。`WiredLease`（`lease.cpp`）保留原有租约行为缝；`WiredLeaseEffects` 提供有线命令、存储、时钟、SSH 新鲜检查和 DHCP 子进程能力。
-- `WirelessRecovery`（`wireless_recovery.hpp/.cpp`）统一热点与已保存 Wi-Fi 的互斥策略、重试和热点服务。它保留 Android 外部地址优先、转发隔离及自有 `dnsmasq` 生命周期；`WirelessOperations` 是可替换的无线适配边界。
+- `WirelessRecovery`（`wireless_recovery.hpp/.cpp`）统一热点与已保存 Wi-Fi 的互斥策略、重试和热点服务。它保留 Android 外部地址优先、转发隔离及自有 `dnsmasq` 生命周期；`WirelessOperations` 是可替换的无线适配边界。热点停止依次执行新鲜 idle 检查、DHCP 停止、第二次新鲜 idle 检查、`stop-softap`，避免失败清理或会话竞态后继续切换。
 - `SshSupervisor`（`ssh_supervisor.hpp/.cpp`）提供会话/监听器观察并节流 init 恢复。`SshOperations::SessionsIdle` 仍执行变更前的新鲜检查；Active 与 Unknown 均不放松保护。
 - `ConfigurationCoordinator`（`configuration_coordinator.hpp/.cpp`）持有期望/已应用配置状态，执行 revision 门控、会话保护、显式旧资源清理和原子应用。配置 JSON 格式及原因字符串未变。
 - `StatusReporting`（`status_reporting.hpp/.cpp`）为纯函数模块，不拥有状态。输出键、顺序、转义和换行由兼容测试固定。
@@ -136,7 +136,7 @@ The initial planning stage inspected tests and build configuration without execu
 ### 所有权与资源
 
 - `resources.hpp/.cpp`：`UniqueFd` 和可移动临时文件守卫。fd 在复制路径前即被持有；close 不在 EINTR 后盲目重试；移动赋值清理旧目标并解除源所有权；未提交临时文件仅清理由本次成功创建的路径。
-- `process.hpp/.cpp`：非复制、可移动的 `ChildProcess`，显式停止/等待并处理 EINTR、ECHILD；命令进程组终止与单独 DHCP 子进程分开。
+- `process.hpp/.cpp`：`ChildProcess` 非复制，保留非抛出移动构造但删除移动赋值；调用者使用可检查的 `ReplaceWith` 先停止旧子进程，失败时旧目标和替换源都保留原所有权。显式停止/等待处理 EINTR、ECHILD；命令进程组终止与单独 DHCP 子进程分开。析构器只做一次 best-effort 停止/回收，失败时向 stderr 写固定诊断，不再进行其他 PID 操作。`ChildProcessStopper` 是仅围绕停止失败的窄测试缝。
 - 管道、netlink socket、daemon lock、地址列表和目录均在获取后立即进入 RAII 所有者。DHCP argv 在 fork 前准备，父子关系检查与 parent-death signal 保留。
 - DNS 子进程文件工作在普通 C++ 函数返回后、最终 `_exit` 前完成析构。chroot、符号链接目标、权限和独占临时文件语义保留。
 - 地址、路由、热点及防火墙的持久网络变更仍是显式、会话门控操作，不由析构器执行。DHCP 停止失败会保留子进程/网络标签和租约记录，不删除地址或覆盖启动新子进程，后续操作可以重试。
@@ -149,7 +149,7 @@ The initial planning stage inspected tests and build configuration without execu
 wsl.exe -d Ubuntu-22.04 -- bash -lc 'cmake -S /mnt/d/workspace/exp-AIoT-rk3566-kimi-refactor/field-network/native -B /tmp/rk3566-kimi-native-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug && cmake --build /tmp/rk3566-kimi-native-debug && ctest --test-dir /tmp/rk3566-kimi-native-debug --output-on-failure'
 ```
 
-结果为 6/6 通过：`policy`、`lease-data`、`dhcp-hook`、`resources`、`wired-lease`、`workflows`。原有租约断言全部保留并迁移命名；新增覆盖五个模块的公开工作流、Active/Unknown 与新鲜检查、Android 地址优先、DHCP 停止失败重试、状态 JSON，以及真实 POSIX 描述符/临时文件/子进程移动、关闭、回收、停止、命令超时和 524288 字节输出上限。测试没有修改真实接口或主机 resolver。
+结果为 6/6 通过：`policy`、`lease-data`、`dhcp-hook`、`resources`、`wired-lease`、`workflows`。原有租约断言全部保留并迁移命名；新增覆盖五个模块的公开工作流、Active/Unknown 与新鲜检查、热点停止顺序、Android 地址优先、DHCP 停止失败重试、子进程替换失败保留双方所有权及成功替换、状态 JSON，以及真实 POSIX 描述符/临时文件/子进程移动、关闭、回收、停止、命令超时和 524288 字节输出上限。测试没有修改真实接口或主机 resolver。
 
 最终 Android 构建：
 

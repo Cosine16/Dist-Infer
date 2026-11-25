@@ -281,6 +281,47 @@ void TestWirelessDhcpWorkflow() {
         std::string::npos);
 }
 
+void TestStopHotspotOrdering() {
+  FakeClock clock;
+  FakeWireless operations;
+  operations.addresses_ = {"192.168.86.20"};
+  operations.dhcp_running_ = true;
+  operations.dhcp_network_ = "192.168.86.1/24";
+  WirelessRecovery recovery(operations, clock);
+  Observation sample = HotspotSample();
+  sample.hotspot_address = "192.168.86.20";
+  sample.saved_wifi_candidate = true;
+  CHECK(recovery.Recover(Config{}, sample, 0) ==
+        "hotspot has externally managed address");
+
+  operations.commands_.clear();
+  operations.dhcp_running_ = true;
+  operations.dhcp_network_ = "192.168.86.1/24";
+  operations.stop_result_ = false;
+  operations.safety_ = {true};
+  operations.safe_calls_ = 0;
+  CHECK(recovery.Recover(Config{}, sample, 300) ==
+        "hotspot stop deferred or failed");
+  CHECK(operations.safe_calls_ == 1);
+  CHECK(operations.dhcp_running_);
+  // No softap teardown, station replacement, forwarding, or address command
+  // runs.
+  CHECK(operations.commands_.empty());
+
+  operations.stop_result_ = true;
+  operations.dhcp_running_ = true;
+  operations.dhcp_network_ = "192.168.86.1/24";
+  operations.safety_ = {true, false};
+  operations.safe_calls_ = 0;
+  CHECK(recovery.Recover(Config{}, sample, 315) ==
+        "hotspot stop deferred or failed");
+  // A fresh active/unknown observation after the DHCP stop blocks the AP
+  // switch.
+  CHECK(operations.safe_calls_ == 2);
+  CHECK(!operations.dhcp_running_);
+  CHECK(operations.commands_.empty());
+}
+
 void TestSshSupervision() {
   FakeSsh operations;
   SshSupervisor supervisor(operations);
@@ -417,6 +458,7 @@ int main() {
   TestWirelessFreshSessionCheck();
   TestWirelessStopFailure();
   TestWirelessDhcpWorkflow();
+  TestStopHotspotOrdering();
   TestSshSupervision();
   TestConfigurationCoordination();
   TestInitialConfiguration();

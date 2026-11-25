@@ -12,16 +12,27 @@ struct CommandResult {
 
 enum class ChildState { kRunning, kExited, kError };
 
+// Narrow deterministic seam for ownership and stop-failure tests.
+class ChildProcessStopper {
+ public:
+  virtual ~ChildProcessStopper() = default;
+  virtual bool Stop(pid_t pid) noexcept = 0;
+};
+
 class ChildProcess {
  public:
   ChildProcess() noexcept = default;
   explicit ChildProcess(pid_t pid) noexcept;
+  ChildProcess(pid_t pid, ChildProcessStopper& stopper) noexcept;
   ~ChildProcess() noexcept;
 
   ChildProcess(const ChildProcess&) = delete;
   ChildProcess& operator=(const ChildProcess&) = delete;
   ChildProcess(ChildProcess&& other) noexcept;
-  ChildProcess& operator=(ChildProcess&& other) noexcept;
+  ChildProcess& operator=(ChildProcess&& other) = delete;
+
+  // On failure, both the current child and replacement retain their owners.
+  bool ReplaceWith(ChildProcess&& replacement) noexcept;
 
   pid_t Get() const noexcept { return pid_; }
   bool IsOwned() const noexcept { return pid_ > 0; }
@@ -36,6 +47,7 @@ class ChildProcess {
   pid_t pid_ = -1;
   int wait_status_ = 0;
   bool wait_status_valid_ = false;
+  ChildProcessStopper* stopper_ = nullptr;
 };
 
 // Command children own a process group. DHCP children use ChildProcess

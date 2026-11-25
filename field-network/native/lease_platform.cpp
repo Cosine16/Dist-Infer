@@ -109,8 +109,7 @@ bool AndroidWiredEffects::LaunchDhcp(const std::string& interface,
     _exit(127);
   }
   if (child < 0) return false;
-  dhcp_client_ = ChildProcess(child);
-  return true;
+  return dhcp_client_.ReplaceWith(ChildProcess(child));
 }
 
 bool AndroidWiredEffects::DhcpClientExited() {
