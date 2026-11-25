@@ -109,9 +109,28 @@ void startClient(FakeEffects& effects, WiredLease& lease, const Config& config,
 
 int main() {
     Config config;
+    FakeEffects effects;
+    effects.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+    effects.address = "192.168.137.10/24";
+    // The session becomes active after the address inventory, before address deletion.
+    effects.safety = {true, true, false};
+
+    WiredLease lease;
+    CHECK(!lease.release(config, effects));
+    CHECK(!effects.ran("/system/bin/ip addr del 192.168.137.10/24 dev eth0"));
+    CHECK(effects.files.count(ownedPath) == 1);
+    CHECK(effects.safeCalls == 3);
+
+    FakeEffects launchEffects;
+    launchEffects.safety = {false};
+    launchEffects.launchResult = 41;
     Observation sample;
     sample.carrier = true;
     sample.sessions = Sessions::Idle;
+    WiredLease deferredLaunch;
+    CHECK(deferredLaunch.tick(config, sample, launchEffects).empty());
+    CHECK(launchEffects.launchCalls == 0);
+    CHECK(launchEffects.safeCalls == 1);
 
     FakeEffects cadence;
     cadence.launchResult = 41;
@@ -161,6 +180,25 @@ int main() {
     WiredLease missingHookClient;
     CHECK(missingHookClient.tick(config, sample, missingHook) == "DHCP hook path unavailable");
     CHECK(missingHook.launchCalls == 0);
+
+    FakeEffects addressEffects;
+    WiredLease addressClient;
+    startClient(addressEffects, addressClient, config, sample);
+    addressEffects.safety = {true, false};
+    CHECK(addressClient.tick(config, sample, addressEffects).empty());
+    CHECK(!addressEffects.ran("/system/bin/ip addr add 192.168.137.10/24 dev eth0"));
+    CHECK(addressEffects.files.count(ownedPath) == 0);
+    CHECK(addressEffects.safeCalls == 2);
+
+    FakeEffects routeEffects;
+    WiredLease routeClient;
+    startClient(routeEffects, routeClient, config, sample);
+    routeEffects.address = "192.168.137.10/24";
+    routeEffects.safety = {true, false};
+    CHECK(routeClient.tick(config, sample, routeEffects).empty());
+    CHECK(!routeEffects.ran("/system/bin/ip route add default via 192.168.137.1 dev eth0 src 192.168.137.10 proto 186 metric 42700"));
+    CHECK(routeEffects.files.count(ownedPath) == 0);
+    CHECK(routeEffects.safeCalls == 2);
 
     const std::string addressAdd = "/system/bin/ip addr add 192.168.137.10/24 dev eth0";
     const std::string routeAdd = "/system/bin/ip route add default via 192.168.137.1 dev eth0 src 192.168.137.10 proto 186 metric 42700";

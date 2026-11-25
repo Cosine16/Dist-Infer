@@ -25,8 +25,10 @@ bool WiredLease::clean(const Config& cfg,LeaseEffects& effects) {
     Lease old; if(!old.read(effects.readFile(owned))) return true;
     if(old.iface!=cfg.eth || !effects.safe()) return false;
     if(!old.router.empty()) effects.run({ip,"route","del","default","via",old.router,"dev",old.iface,"proto",proto,"metric",metric});
-    if(!old.cidr.empty() && hasAddress(effects,old.iface,old.cidr) &&
-       effects.run({ip,"addr","del",old.cidr,"dev",old.iface}).code!=0) return false;
+    if(!old.cidr.empty() && hasAddress(effects,old.iface,old.cidr)) {
+        if(!effects.safe()) return false;
+        if(effects.run({ip,"addr","del",old.cidr,"dev",old.iface}).code!=0) return false;
+    }
     effects.removeFile(owned);return true;
 }
 bool WiredLease::release(const Config& cfg,LeaseEffects& effects) {
@@ -45,6 +47,7 @@ std::string WiredLease::tick(const Config& cfg,const Observation& s,LeaseEffects
         auto main=effects.run({ip,"-4","route","show","table","main","default","dev",cfg.eth});
         // Defer to a functioning Android DHCP client. A prior managed lease needs renewing after restart.
         if(!s.dhcp || main.output.empty() || !effects.readFile(owned).empty()) {
+            if(!effects.safe()) return {};
             auto executable=effects.hookExecutable();if(executable.empty()) return "DHCP hook path unavailable";
             effects.removeFile(offer);pid=effects.launchDhcp(cfg.eth,executable);
             if(pid<0) return "wired DHCP client launch failed";
@@ -60,10 +63,14 @@ std::string WiredLease::tick(const Config& cfg,const Observation& s,LeaseEffects
         old=Lease{};
     }
     bool existing=hasAddress(effects,cfg.eth,l.cidr);
-    if(!existing && effects.run({ip,"addr","add",l.cidr,"dev",cfg.eth}).code!=0) return "DHCP address failed";
+    if(!existing) {
+        if(!effects.safe()) return {};
+        if(effects.run({ip,"addr","add",l.cidr,"dev",cfg.eth}).code!=0) return "DHCP address failed";
+    }
     Lease record{cfg.eth,existing && old.cidr!=l.cidr?"":l.cidr,old.router,{}};
     // Keep the Android policy tables and higher-priority routes intact.
     if(!l.router.empty() && !hasRoute(effects,l)) {
+        if(!effects.safe()) return {};
         if(effects.run({ip,"route","add","default","via",l.router,"dev",cfg.eth,"src",l.cidr.substr(0,l.cidr.find('/')),"proto",proto,"metric",metric}).code!=0)
             { effects.atomicFile(owned,record.serialize());return "wired main route failed"; }
         record.router=l.router;
