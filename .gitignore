@@ -1,0 +1,13 @@
+/out/
+/dist/
+/artifacts/
+/state/
+/docs/rk3566/*.dtb
+/kimi-export-*.md
+*.apk
+*.idsig
+*.jks
+*.keystore
+*.p12
+hotspot.psk
+known_hosts

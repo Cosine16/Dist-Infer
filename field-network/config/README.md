@@ -1,6 +1,6 @@
 # 现场网络管理端
 
-`android/fieldnet.apk` 供 Android 11 设备评估。单次签名的评估 APK 可重复安装同一文件。需要长期升级时，使用保管好的发布密钥在 Windows 构建，替换设备上的两份 APK 并重启配置服务。
+使用 `../android/build.ps1` 生成 Android 11 APK。单次签名的评估 APK 可重复安装同一文件。需要长期升级时，使用保管好的发布密钥在 Windows 构建，替换设备上的两份 APK 并重启配置服务。镜像集成入口见 [现场通信组件接口](../INTERFACES.md)。
 
 ```powershell
 ../android/build.ps1 -Sdk D:/toolkit/androidsdk -Jdk 'C:/Program Files/Java/jdk-21.0.12' -OutputApk ./fieldnet-release.apk -Keystore C:/private/fieldnet-release.p12 -Alias fieldnet

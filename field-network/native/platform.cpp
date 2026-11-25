@@ -32,17 +32,21 @@ void execute(Strings& args) {
     for (auto& arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr); execv(argv[0],argv.data()); _exit(127);
 }
-std::string addr(const std::string& iface, const std::string& skip = "") {
+std::vector<std::string> addresses(const std::string& iface) {
     ifaddrs* addrs=nullptr;
     if(getifaddrs(&addrs)<0) return {};
-    std::string value;
+    std::vector<std::string> values;
     for(auto p=addrs;p;p=p->ifa_next) {
         if(iface != p->ifa_name || !p->ifa_addr || p->ifa_addr->sa_family!=AF_INET || !(p->ifa_flags & IFF_UP)) continue;
         uint32_t ip=ntohl(reinterpret_cast<sockaddr_in*>(p->ifa_addr)->sin_addr.s_addr);
         if (!ip || (ip>>24)==127 || (ip>>16)==0xa9fe) continue;
-        auto s=ipString(ip); if (s!=skip) { value=s; break; }
+        values.push_back(ipString(ip));
     }
-    freeifaddrs(addrs); return value;
+    freeifaddrs(addrs); return values;
+}
+std::string addr(const std::string& iface, const std::string& skip = "") {
+    for(const auto& value:addresses(iface)) if(value!=skip) return value;
+    return {};
 }
 struct Sockets { bool listener{}; Sessions sessions{Sessions::Idle}; std::string local; };
 std::string socketAddress(std::string hex) {
@@ -298,10 +302,19 @@ std::string Platform::serviceAp(const Config& c,const Observation& s) {
     auto cidr=apSubnet(c,s.apInterface); Prefix p;
     if(!parsePrefix(cidr,p)) return "hotspot subnet conflict";
     auto gateway=ipString(p.ip);
+    bool ownedAddress=false,externalAddress=false;
+    for(const auto& value:addresses(s.apInterface)) {
+        if(value==gateway) ownedAddress=true; else externalAddress=true;
+    }
+    if(externalAddress) {
+        if(!safe()) return "hotspot DHCP change deferred by SSH";
+        stopDhcp();
+        if(ownedAddress && !succeeded(run({bin+"ip","addr","del",cidr,"dev",s.apInterface})))
+            return "hotspot managed address cleanup failed";
+        return "hotspot has externally managed address";
+    }
     if(dhcpPid>0 && waitpid(dhcpPid,nullptr,WNOHANG)==0 && dhcpNetwork==cidr && s.apAddress==gateway) return {};
     if(!safe()) return "hotspot DHCP change deferred by SSH";
-    // Never overwrite an existing Android-managed subnet or start competing DHCP on it.
-    if(!s.apAddress.empty() && s.apAddress!=gateway) return "hotspot has externally managed address";
     if(!forwardGuard(s.apInterface,true)) return "hotspot forwarding isolation failed";
     if(s.apAddress.empty() && !succeeded(run({bin+"ip","addr","add",cidr,"dev",s.apInterface}))) return "hotspot address failed";
     stopDhcp();
