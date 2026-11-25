@@ -1,6 +1,6 @@
 # Android SSH 网络恢复服务：C++ 与 RAII 重构计划
 
-状态：待用户审阅的提案。尚未开始实现；未创建实现提交或发布到开发板。
+状态：2026-11-26 用户要求将代码推送至新建仓库、创建 issue，并在独立 worktree 开始实施本计划。重构范围为整个原生服务；不包含开发板部署。
 
 ## Problem Statement
 
@@ -16,14 +16,14 @@
 
 ## Solution
 
-建议范围为整个原生服务，以租约模块为第一条迁移路径。范围问题已提交给用户，当前尚未收到选择，因此这是建议，不能记作用户已经同意。
+范围为整个原生服务，以租约模块为第一条迁移路径。用户已在收到计划后要求创建 issue 并开始重构。
 
 保持 C++17、Android API 30、arm64 和静态 C++ 运行库。把原生资源所有权集中到少量 C++ RAII 类型，保留清晰的 POSIX 实现边界；把租约数据解析与系统副作用分开；最后逐模块迁移命名与格式。每次修改都保持程序可构建、现有测试可运行，不把重命名和生命周期行为调整混在同一提交。
 
 ### Approaches
 
-1. **建议：整个原生服务渐进迁移。** 先建立租约回归和共享资源包装，再迁移租约、平台和主循环，最后统一其余命名。能够让共享资源规则一致，代价是提交数较多。
-2. **可选：只迁移租约及必需的共享封装。** 缩小审阅和实板验证范围，但平台和主循环仍保留原有风格。可在完成租约阶段后停止，其余阶段另立计划。
+1. **采用：整个原生服务渐进迁移。** 先建立租约回归和共享资源包装，再迁移租约、平台和主循环，最后统一其余命名。能够让共享资源规则一致，代价是提交数较多。
+2. **已考虑：只迁移租约及必需的共享封装。** 缩小审阅和实板验证范围，但平台和主循环仍保留原有风格。本次采用整个原生服务范围。
 
 不采用把 POSIX 操作拆成新的 C 业务层的方案：当前没有 C 调用者，这会额外引入跨语言所有权协议，也不利于 RAII。
 
@@ -78,7 +78,7 @@
 
 18. **Record target validation and ownership contracts.** Audit remaining raw acquisitions and every _exit path, documenting any intentionally borrowed or kernel-reclaimed resource. Record an Android acceptance run using a rollback binary and an independent management path. Validation includes wired DHCP, lease renewal, fallback access, hotspot SSH, Android-managed addresses, daemon restart, and protection of active or unknown SSH sessions.
 
-若选择仅租约范围，执行 1–12 时将访问权限、格式和命名修改限制在租约与必要共享封装；第 13–17 项移至后续计划。第 18 项中与租约相关的实板验收仍须执行。
+第 18 项中的实板验收单独安排；本次在独立 worktree 开始实施，不能将交叉构建结果视作实板验收结果。
 
 ## Decision Document
 
@@ -95,7 +95,7 @@
 - **DNS:** preserve the chroot, resolve symlinks inside it, update only the resolved regular file, retain the existing permission policy and exclusive temporary-file creation, and never remove a temporary path that this invocation failed to acquire.
 - **Errors:** retain the current explicit return-value approach. Handling of partial writes, EINTR, and cleanup failures must be documented and tested; any change to externally visible error/retry behavior gets a separate fix commit rather than being hidden in formatting work.
 - **Tests:** make the portable data layer testable on the host. Run POSIX resource and process integration tests on Linux or Android; do not claim that Windows substitutes prove chroot, fork, netlink, or Android network behavior.
-- **Scope status:** whole-service migration is the author's recommendation pending the user's answer. Existing user edits are preserved. Approval of this document authorizes only the scope explicitly accepted; no deployment is implied.
+- **Scope status:** proceed with whole-service migration in an isolated worktree as requested by the user. Preserve existing edits in the original checkout. No board deployment is implied.
 
 ## Testing Decisions
 
@@ -131,6 +131,6 @@ This planning task has inspected tests and build configuration but has not run a
 
 ## Further Notes
 
-The local Git repository has no configured remote, so this plan cannot yet be filed against an identified GitHub issue tracker. It is saved locally for review; publishing requires a target repository. No GitHub issue has been created.
+The user supplied [Cosine16/Inblank-AgentBuilder](https://github.com/Cosine16/Inblank-AgentBuilder) as the target repository and requested SSH publication, an issue for this plan, and an isolated implementation worktree. The existing release branch is the published baseline; uncommitted changes in the original checkout are outside that baseline.
 
 Naming reference: [Google C++ Style Guide — Naming](https://google.github.io/styleguide/cppguide.html#Naming). Scope uses its naming rules and Google-based formatting while preserving this project's C++17 toolchain. Technical reference for linkage and access defaults: [C++ draft — language linkage](https://eel.is/c++draft/dcl.link), [C++ draft — member access](https://eel.is/c++draft/class.access).
