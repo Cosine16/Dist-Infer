@@ -1,0 +1,136 @@
+# Android SSH 网络恢复服务：C++ 与 RAII 重构计划
+
+状态：待用户审阅的提案。尚未开始实现；未创建实现提交或发布到开发板。
+
+## Problem Statement
+
+这个程序承担 Android 开发板 SSH 入口的监测和恢复。维护者需要在修改 DHCP、热点或会话保护逻辑时，直接看清接口、状态和资源的所有权。现有代码将多项操作压在一行，混用简写与驼峰命名，类依赖缺省访问权限，资源释放散落在条件分支中，增加了审查和修改成本。
+
+租约模块同时处理环境变量、租约编解码、DHCP 子进程、网络地址和路由、chroot 内 DNS 更新。通用平台模块及主循环也直接管理文件描述符和子进程，因此只修改租约模块无法解决整个服务的资源所有权问题。
+
+当前构建只启用 C++17，没有独立 C 编译单元，也没有已知 C 调用者。直接调用 POSIX C API 是必要的平台交互，不应误判为必须改写或新增跨语言接口。现有目录遍历已经局部使用智能指针，可以作为 RAII 的先例。
+
+现有主机测试覆盖配置解析和策略状态机，但没有租约、进程或文件更新的行为回归。任何结构调整都必须保留 SSH 活动或未知会话期间的链路保护，以及 Android 已管理网络资源优先的约定。
+
+用户已明确的约束：业务代码使用 C++；真实跨语言接口采用 C 链接；资源管理使用 RAII；命名遵循 Google C++ Style；类显式标注实际使用的访问权限区段。
+
+## Solution
+
+建议范围为整个原生服务，以租约模块为第一条迁移路径。范围问题已提交给用户，当前尚未收到选择，因此这是建议，不能记作用户已经同意。
+
+保持 C++17、Android API 30、arm64 和静态 C++ 运行库。把原生资源所有权集中到少量 C++ RAII 类型，保留清晰的 POSIX 实现边界；把租约数据解析与系统副作用分开；最后逐模块迁移命名与格式。每次修改都保持程序可构建、现有测试可运行，不把重命名和生命周期行为调整混在同一提交。
+
+### Approaches
+
+1. **建议：整个原生服务渐进迁移。** 先建立租约回归和共享资源包装，再迁移租约、平台和主循环，最后统一其余命名。能够让共享资源规则一致，代价是提交数较多。
+2. **可选：只迁移租约及必需的共享封装。** 缩小审阅和实板验证范围，但平台和主循环仍保留原有风格。可在完成租约阶段后停止，其余阶段另立计划。
+
+不采用把 POSIX 操作拆成新的 C 业务层的方案：当前没有 C 调用者，这会额外引入跨语言所有权协议，也不利于 RAII。
+
+### Intended module boundaries
+
+- 租约值对象和解析：只处理输入、校验和序列化，不读进程环境或操作网络。
+- 租约协调器：决定何时启动 DHCP、应用租约、记录所有权和安全释放。
+- 文件更新：负责临时文件所有权、完整写入、同步、原子替换和失败清理。
+- 进程执行与监管：分别表达短命命令和长驻 DHCP 子进程的生命周期。
+- 平台适配：集中 POSIX、Android 命令和 chroot 交互，向业务层提供 C++ 接口。
+- 主循环：持有服务期资源并协调策略，不承担底层句柄清理。
+
+边界按实际副作用设计，不为每个系统调用增加一层公共接口。通过少量执行、存储、时钟与子进程能力替身测试可观察行为，避免把平台适配扩展成通用框架。
+
+## Commits
+
+以下提交说明使用英文；每项都应单独可构建、可测试、可回退。测试随对应能力一起引入。开始前记录现有主机测试及 Android 交叉构建基线，区分环境失败和代码失败。
+
+1. **Make class access sections explicit.** Put public interfaces first and private implementation details afterwards. Add explicit access labels to every class in scope, retaining existing visibility. Do not introduce empty protected sections or expose state. Validation: existing policy tests and Android cross-build; no behavior changes.
+
+2. **Establish native formatting rules.** Add a native-scoped Google-based formatting configuration and record the naming convention separately, since formatting cannot enforce names. Expand compressed statements without changing identifiers or control flow. Validation: formatting check, existing tests, and cross-build; inspect the diff for accidental semantic edits.
+
+3. **Extract lease data parsing without changing its wire format.** Move offer parsing and serialization into a platform-independent unit used by the existing hook and coordinator. Preserve the four-line format, empty fields, and existing acceptance behavior. Add host tests for valid, empty, truncated, and round-trip records. Validation: old tests, new lease data tests, and cross-build.
+
+4. **Separate DHCP hook inputs from the process environment.** Read the environment at the entry point and pass values into a C++ handler. Keep root and hook-marker checks in the production entry path. Test bound, renew, deconfig, nak, ignored events, subnet masks, optional gateways, and the existing DNS limit. Validation: unchanged exit statuses and persisted offers for representative inputs.
+
+5. **Add a narrow lease effects boundary.** Route lease coordination through controllable command, storage, clock, process, and session-check capabilities. Keep the production implementation delegating to current operations. Add behavioral tests for active and unknown sessions, retry timing, Android-owned DHCP, lease changes, and repeated application. Validation: assert resulting network changes and records rather than private method order.
+
+6. **Introduce unique file descriptor ownership.** Add a non-copyable, movable owner with an invalid state, observation, transfer, and reset operations. Keep raw descriptors borrowed only for API calls. Test move, early return, invalid descriptors, and exactly-once close at the ownership boundary. Validation: host ownership tests through a small close adapter, plus cross-build.
+
+7. **Introduce ownership of uncommitted temporary files.** Add a guard that removes only a temporary file successfully created by the current operation and disarms after successful replacement. Keep DNS and general state-file creation flags and permission policies distinct. Test failed creation, write, sync, and rename, including pre-existing temporary files. Validation: original destination survives failure and successful replacements leave no temporary file.
+
+8. **Migrate atomic state-file updates to RAII.** Use the descriptor owner and temporary-file guard in the existing state writer. Retain external return values, permissions, and state-file formats. Document rather than silently strengthen the current concurrency and crash-durability guarantees. Validation: state-file behavior tests and cross-build.
+
+9. **Migrate DNS updates to RAII-safe child scopes.** Move child work into a returning C++ function so local guards run before the child calls _exit. Preserve chroot isolation and replacement of the resolved regular-file target instead of the symlink itself. Keep the parent outside the chroot. Validation: unchanged-content no-op, successful update, invalid input, non-regular target, and cleanup after failures in an isolated Linux or Android environment.
+
+10. **Introduce owned child-process supervision.** Add non-copyable ownership for positive child PIDs with explicit nonblocking observation, waiting, termination, and a defined no-throw destruction policy. Handle interrupted waits and already-reaped children without signalling unrelated processes. Represent command process groups separately from individual DHCP children. Validation: real short-lived child tests on Linux or Android for normal exit, launch failure, explicit stop, and reaping; deterministic adapter tests for interrupted waits.
+
+11. **Migrate the wired DHCP child to its process owner.** Replace manual PID bookkeeping while retaining launch arguments, parent-death signalling, the parent identity check, and the retry interval. Keep address and route cleanup in an explicit session-gated operation. Validation: lease behavior tests, launch failure, unexpected child exit, repeated release, and cross-build.
+
+12. **Split lease coordination into readable operations.** Separate launch eligibility, offer validation, ownership comparison, lease application, and explicit network cleanup. Use Google names for the lease implementation and update callers in the same commit. Preserve status reasons and partial-failure recording. Validation: no destructive changes during active or unknown sessions, no removal of unowned resources, and idempotent application of an unchanged lease.
+
+13. **Migrate command execution to owned pipes and child processes.** Reuse the proven ownership primitives for both pipe ends and command supervision. Preserve process-group termination, timeout, output limits, and command result semantics. Prepare command arguments before launching when possible, and keep the post-fork execution path small. Validation: command success and failure, timeout, output saturation, failed fork, and child reaping on Linux or Android.
+
+14. **Migrate remaining platform resources to RAII.** Adopt interface address lists immediately with an appropriate deleter, retain directory smart-pointer ownership, and use the process owner for hotspot DHCP. Preserve Android-managed hotspot address precedence and session-gated cleanup. Validation: cross-build and isolated behavior tests for externally managed addresses and DHCP lifecycle.
+
+15. **Migrate daemon-lifetime descriptors to RAII.** Own the daemon lock and netlink socket from acquisition through main-loop lifetime, retaining borrowed access for poll and receive. Release the descriptor after failed locking or socket binding. Do not unlink the lock inode as part of ordinary destruction. Validation: duplicate-instance lock behavior and startup failure paths in an isolated target environment.
+
+16. **Apply Google names to platform and entry-point code.** Rename functions, fields, parameters, constants, and enumerators together with their call sites. Replace ambiguous abbreviations with domain terms where useful. Keep external JSON keys, command flags, event names, filenames, and reason strings unchanged. Validation: formatting and naming review, tests, and cross-build.
+
+17. **Apply Google names to policy and configuration code.** Rename internal identifiers and test references without changing state transitions, timing, validation rules, or serialized keys. Keep plain data as structs and use classes for encapsulated stateful behavior. Validation: the complete existing policy/configuration suite and cross-build.
+
+18. **Record target validation and ownership contracts.** Audit remaining raw acquisitions and every _exit path, documenting any intentionally borrowed or kernel-reclaimed resource. Record an Android acceptance run using a rollback binary and an independent management path. Validation includes wired DHCP, lease renewal, fallback access, hotspot SSH, Android-managed addresses, daemon restart, and protection of active or unknown SSH sessions.
+
+若选择仅租约范围，执行 1–12 时将访问权限、格式和命名修改限制在租约与必要共享封装；第 13–17 项移至后续计划。第 18 项中与租约相关的实板验收仍须执行。
+
+## Decision Document
+
+- **Access control:** class defaults to private; struct defaults to public. All class sections used by this project will have explicit access labels, ordered public, protected if needed, then private. The public lease operations remain public and its state and cleanup helpers remain private. No empty access sections are required.
+- **Naming:** types use UpperCamelCase; ordinary functions use UpperCamelCase; variables and parameters use snake_case; class data members have a trailing underscore; struct data members do not; constants and enumerators use kUpperCamelCase. Fixed external names and C ABI symbols are documented exceptions. File extensions stay as they are to avoid unrelated build churn.
+- **Language boundary:** retain C++ compilation and C++ business interfaces. Use existing system declarations for libc and POSIX APIs. Do not wrap entire system headers or C++ declarations in a new C linkage block. If a real C consumer is introduced, provide a thin guarded C-compatible header and matching C linkage on its C++ implementation, using C-compatible values, explicit ownership, and error codes. No C++ exception may cross that boundary.
+- **Hook entry:** the DHCP script invocation is an executable argument and environment contract, not a C function ABI. The current handler therefore remains a C++ function.
+- **Resource ownership:** every successful acquisition is immediately adopted by one owner. Owners cannot be copied; movement transfers responsibility and leaves the source empty. Raw descriptors, pointers, and PIDs are borrowed at narrowly scoped call sites.
+- **Destruction:** destructors do not throw. Fallible operations such as committing a file or explicitly stopping a process report a result; destruction provides cleanup of the remaining local responsibility. Process destruction has a documented termination and reaping policy and must not silently detach long-lived owned children.
+- **Process identity:** only positive, still-owned child PIDs may be signalled; observed exits clear ownership. Interrupted waits, already-reaped children, move assignment, and process-group signalling require explicit handling. Do not signal a stale PID after reaping.
+- **Fork and exit:** _exit and successful exec do not unwind ordinary C++ scopes. Child-side file work must finish in a returning function before the final _exit. Pre-fork resource copies must not cause a child destructor to terminate a parent-owned process. Existing close-on-exec descriptors remain close-on-exec. This stays a single-threaded daemon; do not add background threads around fork paths.
+- **Persistent network state:** RAII covers in-process ownership of descriptors, buffers, temporary files, and child supervision. Address deletion, route deletion, hotspot switching, and firewall changes remain explicit fallible operations gated by current SSH session safety. Destructors do not unconditionally dismantle the recovery network or delete lease ownership records.
+- **Persistence:** retain lease offer and ownership record formats, state paths, config/status JSON, event and CLI contracts, command output limits, timing, and status reason strings. Keep the current restart-recovery ownership distinction between service-created and pre-existing addresses/routes.
+- **DNS:** preserve the chroot, resolve symlinks inside it, update only the resolved regular file, retain the existing permission policy and exclusive temporary-file creation, and never remove a temporary path that this invocation failed to acquire.
+- **Errors:** retain the current explicit return-value approach. Handling of partial writes, EINTR, and cleanup failures must be documented and tested; any change to externally visible error/retry behavior gets a separate fix commit rather than being hidden in formatting work.
+- **Tests:** make the portable data layer testable on the host. Run POSIX resource and process integration tests on Linux or Android; do not claim that Windows substitutes prove chroot, fork, netlink, or Android network behavior.
+- **Scope status:** whole-service migration is the author's recommendation pending the user's answer. Existing user edits are preserved. Approval of this document authorizes only the scope explicitly accepted; no deployment is implied.
+
+## Testing Decisions
+
+Good tests assert externally visible results: accepted/rejected offers, persisted ownership, commands that affect network resources, unchanged external resources, child completion, and cleanup of acquired local resources. Tests should not depend on helper names, private member layout, or arbitrary internal call sequences. Ownership-boundary tests may verify exactly-once release because that is the resource wrapper's contract.
+
+Prior art is the existing lightweight native configuration and policy executable registered with CTest. Keep it running and add focused test executables; avoid adding a large testing framework solely for this refactor. The current host CMake branch excludes platform and lease execution, so new pure units need explicit test targets and actual POSIX integration requires an appropriate target environment.
+
+Required coverage:
+
+- Offer parsing/serialization and hook inputs, preserving current acceptance and DNS filtering behavior.
+- Active and unknown SSH sessions block disruptive network changes, including a fresh check immediately before mutation; simulated session changes must exercise that check.
+- Wired DHCP launch cadence, Android-owned DHCP precedence, child exit and restart, lease renewal and changed offers.
+- Existing versus owned addresses/routes; repeated application; partial success; record-write failures; repeated release.
+- Descriptor and process moves, early returns, failed acquisition, interrupted waits, and no duplicate close, reap, or signal.
+- Atomic replacement and failed write/sync/rename; preservation of the original destination and cleanup only of owned temporary files.
+- DNS target resolution and chroot behavior on Linux or Android, not the developer's real resolver file.
+- Command timeout, output cap, process-group cleanup, and stdout/stderr collection.
+- Compatibility of status/configuration JSON, hook events and exit codes, command-line entry points, and persisted lease records.
+
+Each implementation commit runs its focused tests and all existing policy/configuration tests; production changes additionally pass the Android ARM64 build with the existing warning policy. Actual board acceptance follows the approved recovery design and covers real public-key SSH over wired, hotspot, and available tailnet paths, including daemon restart and an active session across the recovery window. Build success alone does not establish SSH continuity. Reboot and live network changes require a separate execution/deployment task with an independent recovery path.
+
+This planning task has inspected tests and build configuration but has not run a baseline build, executed new tests, or accessed the board. Record the actual results during implementation rather than treating planned checks as completed validation.
+
+## Out of Scope
+
+- Changing DHCP selection, SSH authentication or keepalive settings, recovery timing, Wi-Fi band restrictions, or hotspot policy.
+- Changing APK, shell administration tools, Tailscale provisioning, init service ownership, SSH host keys, credentials, or release packaging.
+- Replacing Android network management, introducing another daemon, adding threads, or creating a general process/network framework.
+- Introducing C files or an exported C API without an actual consumer; changing the C++ standard merely to follow the latest style guide's version recommendation.
+- Renaming external contracts or adding broad static-analysis suppressions.
+- Deploying or rebooting the board as part of writing this plan.
+- Silently fixing unrelated network defects under a refactoring commit. If characterization exposes a defect, document it and separate its behavioral fix and regression test.
+
+## Further Notes
+
+The local Git repository has no configured remote, so this plan cannot yet be filed against an identified GitHub issue tracker. It is saved locally for review; publishing requires a target repository. No GitHub issue has been created.
+
+Naming reference: [Google C++ Style Guide — Naming](https://google.github.io/styleguide/cppguide.html#Naming). Scope uses its naming rules and Google-based formatting while preserving this project's C++17 toolchain. Technical reference for linkage and access defaults: [C++ draft — language linkage](https://eel.is/c++draft/dcl.link), [C++ draft — member access](https://eel.is/c++draft/class.access).
