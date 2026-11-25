@@ -1,37 +1,63 @@
 #include "policy.hpp"
-Decision Policy::step(int64_t now, const Config& cfg, const Sample& s) {
-    Decision out;
-    if (!s.ready) return out;
-    if (started < 0) started = now;
-    if (ethSince < 0 || s.carrier != previousCarrier || (previousDhcp && !s.dhcp)) ethSince = now;
-    previousCarrier = s.carrier;
-    previousDhcp = s.dhcp;
-    bool expired = now - ethSince >= cfg.wait;
-    out.assignFallback = expired && s.carrier && !s.dhcp && !s.fallback && s.sessions == Sessions::Idle;
-    if (s.ap && mode != Mode::Hotspot) {
-        mode = Mode::Hotspot;
-        idleSince = -1;
+
+Decision Policy::Step(int64_t now, const Config& config, const Sample& sample) {
+  Decision decision;
+  if (!sample.ready) return decision;
+  if (started_ < 0) started_ = now;
+  if (ethernet_since_ < 0 || sample.carrier != previous_carrier_ ||
+      (previous_dhcp_ && !sample.dhcp)) {
+    ethernet_since_ = now;
+  }
+  previous_carrier_ = sample.carrier;
+  previous_dhcp_ = sample.dhcp;
+  bool expired = now - ethernet_since_ >= config.dhcp_wait_seconds;
+  decision.assign_fallback = expired && sample.carrier && !sample.dhcp &&
+                             !sample.fallback &&
+                             sample.sessions == Sessions::kIdle;
+  if (sample.hotspot_active && mode_ != Mode::kHotspot) {
+    mode_ = Mode::kHotspot;
+    idle_since_ = -1;
+  }
+  if (!sample.hotspot_active && mode_ == Mode::kHotspot) {
+    mode_ = Mode::kWaiting;
+    started_ = now;
+  }
+  if (mode_ == Mode::kHotspot) {
+    if (sample.sessions != Sessions::kIdle) {
+      idle_since_ = -1;
+    } else {
+      if (idle_since_ < 0) idle_since_ = now;
+      if (sample.saved_wifi_candidate &&
+          now - idle_since_ >= config.hotspot_idle_seconds) {
+        decision.wireless = Action::kTryStation;
+      }
     }
-    if (!s.ap && mode == Mode::Hotspot) {
-        mode = Mode::Waiting;
-        started = now;
+  } else if (mode_ == Mode::kRetrying) {
+    if (sample.wifi_healthy) {
+      mode_ = Mode::kHealthy;
+      unhealthy_since_ = -1;
+    } else if (now - started_ >= config.sta_retry_seconds &&
+               sample.sessions == Sessions::kIdle) {
+      decision.wireless = Action::kStartHotspot;
     }
-    if (mode == Mode::Hotspot) {
-        if (s.sessions != Sessions::Idle) idleSince = -1;
-        else {
-            if (idleSince < 0) idleSince = now;
-            if (s.candidate && now - idleSince >= cfg.idle) out.wireless = Action::TryStation;
-        }
-    } else if (mode == Mode::Retrying) {
-        if (s.wifiHealthy) { mode = Mode::Healthy; badSince = -1; }
-        else if (now - started >= cfg.retry && s.sessions == Sessions::Idle)
-            out.wireless = Action::StartHotspot;
-    } else if (mode == Mode::Healthy) {
-        if (s.wifiHealthy) badSince = -1;
-        else if (badSince < 0) badSince = now;
-        else if (now - badSince >= cfg.failure) { mode = Mode::Waiting; started = now; }
-    } else if (!s.dhcp && expired && now - started >= cfg.wait && s.sessions == Sessions::Idle)
-        out.wireless = Action::StartHotspot;
-    return out;
+  } else if (mode_ == Mode::kHealthy) {
+    if (sample.wifi_healthy) {
+      unhealthy_since_ = -1;
+    } else if (unhealthy_since_ < 0) {
+      unhealthy_since_ = now;
+    } else if (now - unhealthy_since_ >= config.link_failure_seconds) {
+      mode_ = Mode::kWaiting;
+      started_ = now;
+    }
+  } else if (!sample.dhcp && expired &&
+             now - started_ >= config.dhcp_wait_seconds &&
+             sample.sessions == Sessions::kIdle) {
+    decision.wireless = Action::kStartHotspot;
+  }
+  return decision;
 }
-void Policy::retryStarted(int64_t now) { mode = Mode::Retrying; started = now; }
+
+void Policy::RetryStarted(int64_t now) {
+  mode_ = Mode::kRetrying;
+  started_ = now;
+}

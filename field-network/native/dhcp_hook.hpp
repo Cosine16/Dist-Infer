@@ -4,12 +4,18 @@
 #include <string>
 
 struct DhcpHookInput {
-    std::string iface, ip, subnet, router, dns;
+  std::string interface;
+  std::string ip;
+  std::string subnet;
+  std::string router;
+  std::string dns;
 };
 
 struct DhcpHookResult {
-    int code;
-    std::optional<std::string> offer;
+  int code;
+  std::optional<std::string> offer;
 };
 
-DhcpHookResult handleDhcpHook(const std::string& event, const DhcpHookInput& input);
+DhcpHookResult HandleDhcpHook(const std::string& event,
+                              const DhcpHookInput& input);
+int RunDhcpHook(const std::string& event);

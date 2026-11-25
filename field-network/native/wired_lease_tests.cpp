@@ -1,5 +1,3 @@
-#include "lease.hpp"
-
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -7,362 +5,506 @@
 #include <string>
 #include <vector>
 
-#define CHECK(expr) do { if (!(expr)) { \
-    std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); \
-    std::exit(1); \
-} } while (false)
+#include "lease.hpp"
+#include "wired_recovery.hpp"
+
+#define CHECK(expr)                                           \
+  do {                                                        \
+    if (!(expr)) {                                            \
+      std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); \
+      std::exit(1);                                           \
+    }                                                         \
+  } while (false)
 
 namespace {
-const std::string offerPath = std::string(stateDir) + "wired.offer";
-const std::string ownedPath = std::string(stateDir) + "wired.owned";
+const std::string kOfferPath = std::string(kStateDirectory) + "wired.offer";
+const std::string kOwnedPath = std::string(kStateDirectory) + "wired.owned";
 
-std::string joined(const std::vector<std::string>& args) {
-    std::string result;
-    for (const auto& arg : args) {
-        if (!result.empty()) result += " ";
-        result += arg;
-    }
-    return result;
+std::string Joined(const std::vector<std::string>& arguments) {
+  std::string result;
+  for (const auto& argument : arguments) {
+    if (!result.empty()) result += " ";
+    result += argument;
+  }
+  return result;
 }
 
-class FakeEffects final : public LeaseEffects {
-public:
-    std::map<std::string, std::string> files;
-    std::vector<std::string> commands;
-    std::vector<std::string> failedCommands;
-    std::vector<bool> safety{true};
-    size_t safeCalls = 0;
-    std::string address;
-    std::string routes;
-    std::string hook = "/data/vendor/field-network/bin/field-networkd";
-    bool writeResult = true;
-    int writeAttempts = 0;
-    bool dnsResult = true;
-    int dnsCalls = 0;
-    std::string dns;
-    int64_t now = 100;
-    pid_t launchResult = -1;
-    int launchCalls = 0;
-    bool exited = false;
-    std::vector<pid_t> stopped;
+class FakeEffects final : public WiredLeaseEffects {
+ public:
+  CommandResult Run(const std::vector<std::string>& arguments,
+                    unsigned /*timeout_ms*/ = 3000) override {
+    std::string command = Joined(arguments);
+    commands_.push_back(command);
+    if (FailedCommand(command)) return {1, {}};
+    if (command == "/system/bin/ip -o -4 addr show dev eth0") {
+      return {0, address_.empty() ? "" : "inet " + address_};
+    }
+    if (command == "/system/bin/ip -4 route show table main default dev eth0") {
+      return {0, routes_};
+    }
+    if (command.find("/system/bin/busybox arping ") == 0) return probe_result_;
+    return {0, {}};
+  }
+  std::string ReadFile(const std::string& path) override {
+    auto found = files_.find(path);
+    return found == files_.end() ? "" : found->second;
+  }
+  bool WriteAtomically(const std::string& path,
+                       const std::string& contents) override {
+    ++write_attempts_;
+    if (!write_result_) return false;
+    files_[path] = contents;
+    return true;
+  }
+  void RemoveFile(const std::string& path) override { files_.erase(path); }
+  int64_t SecondsNow() override { return now_; }
+  bool SessionsIdle() override {
+    ++safe_calls_;
+    if (safe_calls_ > safety_.size()) return safety_.back();
+    return safety_[safe_calls_ - 1];
+  }
+  std::string HookExecutable() override { return hook_; }
+  bool HasDhcpClient() override { return has_client_; }
+  bool LaunchDhcp(const std::string&, const std::string&) override {
+    ++launch_calls_;
+    has_client_ = launch_result_;
+    return launch_result_;
+  }
+  bool DhcpClientExited() override {
+    if (exited_) has_client_ = false;
+    return exited_;
+  }
+  bool StopDhcpClient() override {
+    if (has_client_) ++stop_calls_;
+    if (!stop_result_) return false;
+    has_client_ = false;
+    return true;
+  }
+  bool UpdateDns(const std::string& names) override {
+    ++dns_calls_;
+    dns_ = names;
+    return dns_result_;
+  }
+  bool EthernetInterfaceExists(const std::string&) override {
+    return interface_exists_;
+  }
+  std::vector<std::string> InterfaceAddresses(const std::string&) override {
+    return interface_addresses_;
+  }
+  bool Ran(const std::string& command) const {
+    return std::find(commands_.begin(), commands_.end(), command) !=
+           commands_.end();
+  }
+  int Count(const std::string& command) const {
+    return static_cast<int>(
+        std::count(commands_.begin(), commands_.end(), command));
+  }
 
-    Result run(const std::vector<std::string>& args) override {
-        auto command = joined(args);
-        commands.push_back(command);
-        if (std::find(failedCommands.begin(), failedCommands.end(), command) != failedCommands.end())
-            return {1, {}};
-        if (command == "/system/bin/ip -o -4 addr show dev eth0")
-            return {0, address.empty() ? "" : "inet " + address};
-        if (command == "/system/bin/ip -4 route show table main default dev eth0")
-            return {0, routes};
-        return {0, {}};
-    }
-    std::string readFile(const std::string& path) override {
-        auto found = files.find(path);
-        return found == files.end() ? "" : found->second;
-    }
-    bool atomicFile(const std::string& path, const std::string& contents) override {
-        ++writeAttempts;
-        if (!writeResult) return false;
-        files[path] = contents;
-        return true;
-    }
-    void removeFile(const std::string& path) override { files.erase(path); }
-    int64_t secondsNow() override { return now; }
-    bool safe() override {
-        ++safeCalls;
-        if (safeCalls > safety.size()) return safety.back();
-        return safety[safeCalls - 1];
-    }
-    std::string hookExecutable() override { return hook; }
-    pid_t launchDhcp(const std::string&, const std::string&) override {
-        ++launchCalls;
-        return launchResult;
-    }
-    bool childExited(pid_t) override { return exited; }
-    void stopChild(pid_t pid) override { stopped.push_back(pid); }
-    bool updateDns(const std::string& names) override {
-        ++dnsCalls;
-        dns = names;
-        return dnsResult;
-    }
+  std::map<std::string, std::string> files_;
+  std::vector<std::string> commands_;
+  std::vector<std::string> failed_commands_;
+  std::vector<bool> safety_{true};
+  size_t safe_calls_ = 0;
+  std::string address_;
+  std::string routes_;
+  std::string hook_ = "/data/vendor/field-network/bin/field-networkd";
+  bool write_result_ = true;
+  int write_attempts_ = 0;
+  bool dns_result_ = true;
+  int dns_calls_ = 0;
+  std::string dns_;
+  int64_t now_ = 100;
+  bool launch_result_ = false;
+  bool has_client_ = false;
+  int launch_calls_ = 0;
+  bool exited_ = false;
+  int stop_calls_ = 0;
+  bool stop_result_ = true;
+  bool interface_exists_ = true;
+  std::vector<std::string> interface_addresses_;
+  CommandResult probe_result_{0, "Received 0"};
 
-    bool ran(const std::string& command) const {
-        return std::find(commands.begin(), commands.end(), command) != commands.end();
-    }
-    int count(const std::string& command) const {
-        return static_cast<int>(std::count(commands.begin(), commands.end(), command));
-    }
+ private:
+  bool FailedCommand(const std::string& command) const {
+    return std::find(failed_commands_.begin(), failed_commands_.end(),
+                     command) != failed_commands_.end();
+  }
 };
 
-void startClient(FakeEffects& effects, WiredLease& lease, const Config& config,
+void StartClient(FakeEffects& effects, WiredLease& lease, const Config& config,
                  const Observation& sample) {
-    effects.launchResult = 41;
-    CHECK(lease.tick(config, sample, effects) == "wired DHCP requested");
-    effects.commands.clear();
-    effects.safety = {true};
-    effects.safeCalls = 0;
-    effects.now = 101;
-    effects.files[offerPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n1.1.1.1 8.8.8.8\n";
+  effects.launch_result_ = true;
+  CHECK(lease.Tick(config, sample, effects) == "wired DHCP requested");
+  effects.commands_.clear();
+  effects.safety_ = {true};
+  effects.safe_calls_ = 0;
+  effects.now_ = 101;
+  effects.files_[kOfferPath] =
+      "eth0\n192.168.137.10/24\n192.168.137.1\n1.1.1.1 8.8.8.8\n";
 }
+void TestStopFailure() {
+  Config config;
+  Observation sample;
+  sample.carrier = true;
+  sample.sessions = Sessions::kIdle;
+  FakeEffects effects;
+  WiredLease lease;
+  StartClient(effects, lease, config, sample);
+  effects.files_[kOwnedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+  effects.address_ = "192.168.137.10/24";
+  effects.routes_ = "default via 192.168.137.1 dev eth0";
+  effects.stop_result_ = false;
+
+  CHECK(!lease.Release(config, effects));
+  CHECK(effects.stop_calls_ == 1);
+  CHECK(effects.has_client_);
+  CHECK(effects.commands_.empty());
+  CHECK(effects.files_.count(kOfferPath) == 1);
+  CHECK(effects.files_.count(kOwnedPath) == 1);
+
+  effects.stop_result_ = true;
+  CHECK(lease.Release(config, effects));
+  CHECK(!effects.has_client_);
+  CHECK(effects.files_.count(kOfferPath) == 0);
+  CHECK(effects.files_.count(kOwnedPath) == 0);
+  CHECK(effects.Ran("/system/bin/ip addr del 192.168.137.10/24 dev eth0"));
 }
+
+void TestWiredRecovery() {
+  Config config;
+  Observation sample;
+  sample.sessions = Sessions::kIdle;
+  FakeEffects effects;
+  WiredRecovery recovery(effects);
+  CHECK(recovery.Recover(config, sample, 0) == "ethernet requested");
+  CHECK(effects.Ran("/system/bin/ip link set dev eth0 up"));
+  effects.commands_.clear();
+  CHECK(recovery.Recover(config, sample, 5).empty());
+  CHECK(effects.commands_.empty());
+
+  sample.carrier = true;
+  FakeEffects fallback_effects;
+  fallback_effects.launch_result_ = true;
+  fallback_effects.files_["/sys/class/net/eth0/carrier"] = "1";
+  WiredRecovery fallback_recovery(fallback_effects);
+  CHECK(fallback_recovery.Recover(config, sample, 0) == "wired DHCP requested");
+  CHECK(fallback_recovery.Recover(config, sample, 45) ==
+        "wired fallback assigned");
+  CHECK(fallback_effects.Ran(
+      "/system/bin/ip addr add 192.168.137.203/24 dev eth0"));
+
+  FakeEffects blocked_effects;
+  blocked_effects.launch_result_ = true;
+  blocked_effects.files_["/sys/class/net/eth0/carrier"] = "1";
+  WiredRecovery blocked_recovery(blocked_effects);
+  CHECK(blocked_recovery.Recover(config, sample, 0) == "wired DHCP requested");
+  blocked_effects.commands_.clear();
+  blocked_effects.safety_ = {false};
+  blocked_effects.safe_calls_ = 0;
+  CHECK(blocked_recovery.Recover(config, sample, 45) ==
+        "wired assignment deferred");
+  CHECK(!blocked_effects.Ran(
+      "/system/bin/ip addr add 192.168.137.203/24 dev eth0"));
+}
+}  // namespace
 
 int main() {
-    Config config;
-    FakeEffects effects;
-    effects.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
-    effects.address = "192.168.137.10/24";
-    // The session becomes active after the address inventory, before address deletion.
-    effects.safety = {true, true, false};
+  Config config;
+  FakeEffects effects;
+  effects.files_[kOwnedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+  effects.address_ = "192.168.137.10/24";
+  // The session becomes active after the address inventory, before address
+  // deletion.
+  effects.safety_ = {true, true, false};
 
-    WiredLease lease;
-    CHECK(!lease.release(config, effects));
-    CHECK(!effects.ran("/system/bin/ip addr del 192.168.137.10/24 dev eth0"));
-    CHECK(effects.files.count(ownedPath) == 1);
-    CHECK(effects.safeCalls == 3);
+  WiredLease lease;
+  CHECK(!lease.Release(config, effects));
+  CHECK(!effects.Ran("/system/bin/ip addr del 192.168.137.10/24 dev eth0"));
+  CHECK(effects.files_.count(kOwnedPath) == 1);
+  CHECK(effects.safe_calls_ == 3);
 
-    FakeEffects launchEffects;
-    launchEffects.safety = {false};
-    launchEffects.launchResult = 41;
-    Observation sample;
-    sample.carrier = true;
-    sample.sessions = Sessions::Idle;
-    WiredLease deferredLaunch;
-    CHECK(deferredLaunch.tick(config, sample, launchEffects).empty());
-    CHECK(launchEffects.launchCalls == 0);
-    CHECK(launchEffects.safeCalls == 1);
+  FakeEffects launch_effects;
+  launch_effects.safety_ = {false};
+  launch_effects.launch_result_ = true;
+  Observation sample;
+  sample.carrier = true;
+  sample.sessions = Sessions::kIdle;
+  WiredLease deferred_launch;
+  CHECK(deferred_launch.Tick(config, sample, launch_effects).empty());
+  CHECK(launch_effects.launch_calls_ == 0);
+  CHECK(launch_effects.safe_calls_ == 1);
 
-    FakeEffects cadence;
-    cadence.launchResult = 41;
-    WiredLease client;
-    CHECK(client.tick(config, sample, cadence) == "wired DHCP requested");
-    CHECK(cadence.launchCalls == 1);
-    cadence.exited = true;
-    cadence.now = 114;
-    CHECK(client.tick(config, sample, cadence).empty());
-    CHECK(cadence.launchCalls == 1);
-    cadence.exited = false;
-    cadence.now = 115;
-    CHECK(client.tick(config, sample, cadence) == "wired DHCP requested");
-    CHECK(cadence.launchCalls == 2);
+  FakeEffects cadence;
+  cadence.launch_result_ = true;
+  WiredLease client;
+  CHECK(client.Tick(config, sample, cadence) == "wired DHCP requested");
+  CHECK(cadence.launch_calls_ == 1);
+  cadence.exited_ = true;
+  cadence.now_ = 114;
+  CHECK(client.Tick(config, sample, cadence).empty());
+  CHECK(cadence.launch_calls_ == 1);
+  cadence.exited_ = false;
+  cadence.now_ = 115;
+  CHECK(client.Tick(config, sample, cadence) == "wired DHCP requested");
+  CHECK(cadence.launch_calls_ == 2);
 
-    sample.dhcp = true;
-    FakeEffects androidDhcp;
-    androidDhcp.routes = "default via 192.168.137.1 dev eth0";
-    androidDhcp.launchResult = 41;
-    WiredLease androidClient;
-    CHECK(androidClient.tick(config, sample, androidDhcp).empty());
-    CHECK(androidDhcp.launchCalls == 0);
+  sample.dhcp = true;
+  FakeEffects android_dhcp;
+  android_dhcp.routes_ = "default via 192.168.137.1 dev eth0";
+  android_dhcp.launch_result_ = true;
+  WiredLease android_client;
+  CHECK(android_client.Tick(config, sample, android_dhcp).empty());
+  CHECK(android_dhcp.launch_calls_ == 0);
 
-    androidDhcp.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
-    androidDhcp.now = 115;
-    CHECK(androidClient.tick(config, sample, androidDhcp) == "wired DHCP requested");
-    CHECK(androidDhcp.launchCalls == 1);
+  android_dhcp.files_[kOwnedPath] =
+      "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+  android_dhcp.now_ = 115;
+  CHECK(android_client.Tick(config, sample, android_dhcp) ==
+        "wired DHCP requested");
+  CHECK(android_dhcp.launch_calls_ == 1);
 
-    for (auto sessions : {Sessions::Active, Sessions::Unknown}) {
-        FakeEffects blocked;
-        blocked.launchResult = 41;
-        sample.sessions = sessions;
-        WiredLease blockedClient;
-        CHECK(blockedClient.tick(config, sample, blocked).empty());
-        CHECK(blocked.launchCalls == 0);
-    }
-    sample.sessions = Sessions::Idle;
-    sample.dhcp = false;
+  for (auto sessions : {Sessions::kActive, Sessions::kUnknown}) {
+    FakeEffects blocked;
+    blocked.launch_result_ = true;
+    sample.sessions = sessions;
+    WiredLease blocked_client;
+    CHECK(blocked_client.Tick(config, sample, blocked).empty());
+    CHECK(blocked.launch_calls_ == 0);
+  }
+  sample.sessions = Sessions::kIdle;
+  sample.dhcp = false;
 
-    FakeEffects failedLaunch;
-    WiredLease failedClient;
-    CHECK(failedClient.tick(config, sample, failedLaunch) == "wired DHCP client launch failed");
-    CHECK(failedLaunch.launchCalls == 1);
+  FakeEffects failed_launch;
+  WiredLease failed_client;
+  CHECK(failed_client.Tick(config, sample, failed_launch) ==
+        "wired DHCP client launch failed");
+  CHECK(failed_launch.launch_calls_ == 1);
 
-    FakeEffects missingHook;
-    missingHook.hook.clear();
-    WiredLease missingHookClient;
-    CHECK(missingHookClient.tick(config, sample, missingHook) == "DHCP hook path unavailable");
-    CHECK(missingHook.launchCalls == 0);
+  FakeEffects missing_hook;
+  missing_hook.hook_.clear();
+  WiredLease missing_hook_client;
+  CHECK(missing_hook_client.Tick(config, sample, missing_hook) ==
+        "DHCP hook path unavailable");
+  CHECK(missing_hook.launch_calls_ == 0);
 
-    FakeEffects addressEffects;
-    WiredLease addressClient;
-    startClient(addressEffects, addressClient, config, sample);
-    addressEffects.safety = {true, false};
-    CHECK(addressClient.tick(config, sample, addressEffects).empty());
-    CHECK(!addressEffects.ran("/system/bin/ip addr add 192.168.137.10/24 dev eth0"));
-    CHECK(addressEffects.files.count(ownedPath) == 0);
-    CHECK(addressEffects.safeCalls == 2);
+  FakeEffects address_effects;
+  WiredLease address_client;
+  StartClient(address_effects, address_client, config, sample);
+  address_effects.safety_ = {true, false};
+  CHECK(address_client.Tick(config, sample, address_effects).empty());
+  CHECK(!address_effects.Ran(
+      "/system/bin/ip addr add 192.168.137.10/24 dev eth0"));
+  CHECK(address_effects.files_.count(kOwnedPath) == 0);
+  CHECK(address_effects.safe_calls_ == 2);
 
-    FakeEffects routeEffects;
-    WiredLease routeClient;
-    startClient(routeEffects, routeClient, config, sample);
-    routeEffects.address = "192.168.137.10/24";
-    routeEffects.safety = {true, false};
-    CHECK(routeClient.tick(config, sample, routeEffects).empty());
-    CHECK(!routeEffects.ran("/system/bin/ip route add default via 192.168.137.1 dev eth0 src 192.168.137.10 proto 186 metric 42700"));
-    CHECK(routeEffects.files.count(ownedPath) == 0);
-    CHECK(routeEffects.safeCalls == 2);
+  FakeEffects route_effects;
+  WiredLease route_client;
+  StartClient(route_effects, route_client, config, sample);
+  route_effects.address_ = "192.168.137.10/24";
+  route_effects.safety_ = {true, false};
+  CHECK(route_client.Tick(config, sample, route_effects).empty());
+  CHECK(!route_effects.Ran(
+      "/system/bin/ip route add default via 192.168.137.1 dev eth0 src "
+      "192.168.137.10 proto 186 metric 42700"));
+  CHECK(route_effects.files_.count(kOwnedPath) == 0);
+  CHECK(route_effects.safe_calls_ == 2);
 
-    const std::string addressAdd = "/system/bin/ip addr add 192.168.137.10/24 dev eth0";
-    const std::string routeAdd = "/system/bin/ip route add default via 192.168.137.1 dev eth0 src 192.168.137.10 proto 186 metric 42700";
-    FakeEffects applyEffects;
-    WiredLease applyClient;
-    startClient(applyEffects, applyClient, config, sample);
-    CHECK(applyClient.tick(config, sample, applyEffects) == "wired DHCP lease applied");
-    CHECK(applyEffects.ran(addressAdd));
-    CHECK(applyEffects.ran(routeAdd));
-    CHECK(applyEffects.files[ownedPath] == "eth0\n192.168.137.10/24\n192.168.137.1\n\n");
-    CHECK(applyEffects.dns == "1.1.1.1 8.8.8.8");
+  const std::string kAddressAdd =
+      "/system/bin/ip addr add 192.168.137.10/24 dev eth0";
+  const std::string kRouteAdd =
+      "/system/bin/ip route add default via 192.168.137.1 dev eth0 src "
+      "192.168.137.10 proto 186 "
+      "metric 42700";
+  FakeEffects apply_effects;
+  WiredLease apply_client;
+  StartClient(apply_effects, apply_client, config, sample);
+  CHECK(apply_client.Tick(config, sample, apply_effects) ==
+        "wired DHCP lease applied");
+  CHECK(apply_effects.Ran(kAddressAdd));
+  CHECK(apply_effects.Ran(kRouteAdd));
+  CHECK(apply_effects.files_[kOwnedPath] ==
+        "eth0\n192.168.137.10/24\n192.168.137.1\n\n");
+  CHECK(apply_effects.dns_ == "1.1.1.1 8.8.8.8");
 
-    applyEffects.address = "192.168.137.10/24";
-    applyEffects.routes = "default via 192.168.137.1 dev eth0";
-    applyEffects.now = 102;
-    auto writes = applyEffects.writeAttempts;
-    CHECK(applyClient.tick(config, sample, applyEffects).empty());
-    CHECK(applyEffects.count(addressAdd) == 1);
-    CHECK(applyEffects.count(routeAdd) == 1);
-    CHECK(applyEffects.writeAttempts == writes);
+  apply_effects.address_ = "192.168.137.10/24";
+  apply_effects.routes_ = "default via 192.168.137.1 dev eth0";
+  apply_effects.now_ = 102;
+  auto writes = apply_effects.write_attempts_;
+  CHECK(apply_client.Tick(config, sample, apply_effects).empty());
+  CHECK(apply_effects.Count(kAddressAdd) == 1);
+  CHECK(apply_effects.Count(kRouteAdd) == 1);
+  CHECK(apply_effects.write_attempts_ == writes);
 
-    FakeEffects existingEffects;
-    WiredLease existingClient;
-    startClient(existingEffects, existingClient, config, sample);
-    existingEffects.address = "192.168.137.10/24";
-    existingEffects.routes = "default via 192.168.137.1 dev eth0";
-    CHECK(existingClient.tick(config, sample, existingEffects) == "wired DHCP lease applied");
-    CHECK(!existingEffects.ran(addressAdd));
-    CHECK(!existingEffects.ran(routeAdd));
-    CHECK(existingEffects.files[ownedPath] == "eth0\n\n\n\n");
-    existingEffects.commands.clear();
-    CHECK(existingClient.release(config, existingEffects));
-    CHECK(existingEffects.commands.empty());
-    CHECK(existingEffects.files.count(ownedPath) == 0);
+  FakeEffects existing_effects;
+  WiredLease existing_client;
+  StartClient(existing_effects, existing_client, config, sample);
+  existing_effects.address_ = "192.168.137.10/24";
+  existing_effects.routes_ = "default via 192.168.137.1 dev eth0";
+  CHECK(existing_client.Tick(config, sample, existing_effects) ==
+        "wired DHCP lease applied");
+  CHECK(!existing_effects.Ran(kAddressAdd));
+  CHECK(!existing_effects.Ran(kRouteAdd));
+  CHECK(existing_effects.files_[kOwnedPath] == "eth0\n\n\n\n");
+  existing_effects.commands_.clear();
+  CHECK(existing_client.Release(config, existing_effects));
+  CHECK(existing_effects.commands_.empty());
+  CHECK(existing_effects.files_.count(kOwnedPath) == 0);
 
-    FakeEffects changedEffects;
-    WiredLease changedClient;
-    startClient(changedEffects, changedClient, config, sample);
-    changedEffects.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
-    changedEffects.files[offerPath] = "eth0\n192.168.137.20/24\n192.168.137.2\n9.9.9.9\n";
-    changedEffects.address = "192.168.137.10/24";
-    changedEffects.routes = "default via 192.168.137.1 dev eth0";
-    CHECK(changedClient.tick(config, sample, changedEffects) == "wired DHCP lease applied");
-    CHECK(changedEffects.ran("/system/bin/ip route del default via 192.168.137.1 dev eth0 proto 186 metric 42700"));
-    CHECK(changedEffects.ran("/system/bin/ip addr del 192.168.137.10/24 dev eth0"));
-    CHECK(changedEffects.ran("/system/bin/ip addr add 192.168.137.20/24 dev eth0"));
-    CHECK(changedEffects.ran("/system/bin/ip route add default via 192.168.137.2 dev eth0 src 192.168.137.20 proto 186 metric 42700"));
-    CHECK(changedEffects.files[ownedPath] == "eth0\n192.168.137.20/24\n192.168.137.2\n\n");
-    CHECK(changedEffects.dns == "9.9.9.9");
+  FakeEffects changed_effects;
+  WiredLease changed_client;
+  StartClient(changed_effects, changed_client, config, sample);
+  changed_effects.files_[kOwnedPath] =
+      "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+  changed_effects.files_[kOfferPath] =
+      "eth0\n192.168.137.20/24\n192.168.137.2\n9.9.9.9\n";
+  changed_effects.address_ = "192.168.137.10/24";
+  changed_effects.routes_ = "default via 192.168.137.1 dev eth0";
+  CHECK(changed_client.Tick(config, sample, changed_effects) ==
+        "wired DHCP lease applied");
+  CHECK(
+      changed_effects.Ran("/system/bin/ip route del default via 192.168.137.1 "
+                          "dev eth0 proto 186 metric 42700"));
+  CHECK(changed_effects.Ran(
+      "/system/bin/ip addr del 192.168.137.10/24 dev eth0"));
+  CHECK(changed_effects.Ran(
+      "/system/bin/ip addr add 192.168.137.20/24 dev eth0"));
+  CHECK(changed_effects.Ran(
+      "/system/bin/ip route add default via 192.168.137.2 dev eth0 src "
+      "192.168.137.20 proto 186 metric 42700"));
+  CHECK(changed_effects.files_[kOwnedPath] ==
+        "eth0\n192.168.137.20/24\n192.168.137.2\n\n");
+  CHECK(changed_effects.dns_ == "9.9.9.9");
 
-    FakeEffects clearedEffects;
-    WiredLease clearedClient;
-    startClient(clearedEffects, clearedClient, config, sample);
-    clearedEffects.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
-    clearedEffects.files[offerPath] = "eth0\n\n\n\n";
-    clearedEffects.address = "192.168.137.10/24";
-    clearedEffects.routes = "default via 192.168.137.1 dev eth0";
-    CHECK(clearedClient.tick(config, sample, clearedEffects).empty());
-    CHECK(clearedEffects.ran("/system/bin/ip addr del 192.168.137.10/24 dev eth0"));
-    CHECK(clearedEffects.files.count(ownedPath) == 0);
+  FakeEffects cleared_effects;
+  WiredLease cleared_client;
+  StartClient(cleared_effects, cleared_client, config, sample);
+  cleared_effects.files_[kOwnedPath] =
+      "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+  cleared_effects.files_[kOfferPath] = "eth0\n\n\n\n";
+  cleared_effects.address_ = "192.168.137.10/24";
+  cleared_effects.routes_ = "default via 192.168.137.1 dev eth0";
+  CHECK(cleared_client.Tick(config, sample, cleared_effects).empty());
+  CHECK(cleared_effects.Ran(
+      "/system/bin/ip addr del 192.168.137.10/24 dev eth0"));
+  CHECK(cleared_effects.files_.count(kOwnedPath) == 0);
 
-    FakeEffects invalidEffects;
-    WiredLease invalidClient;
-    startClient(invalidEffects, invalidClient, config, sample);
-    invalidEffects.files[offerPath] = "eth0\nnot-a-cidr\n192.168.137.1\n\n";
-    CHECK(invalidClient.tick(config, sample, invalidEffects) == "invalid DHCP offer");
-    CHECK(!invalidEffects.ran(addressAdd));
-    CHECK(invalidEffects.files.count(ownedPath) == 0);
+  FakeEffects invalid_effects;
+  WiredLease invalid_client;
+  StartClient(invalid_effects, invalid_client, config, sample);
+  invalid_effects.files_[kOfferPath] = "eth0\nnot-a-cidr\n192.168.137.1\n\n";
+  CHECK(invalid_client.Tick(config, sample, invalid_effects) ==
+        "invalid DHCP offer");
+  CHECK(!invalid_effects.Ran(kAddressAdd));
+  CHECK(invalid_effects.files_.count(kOwnedPath) == 0);
 
-    for (auto sessions : {Sessions::Active, Sessions::Unknown}) {
-        FakeEffects blockedApply;
-        WiredLease blockedClient;
-        startClient(blockedApply, blockedClient, config, sample);
-        blockedApply.safety = {false};
-        Observation activeSample = sample;
-        activeSample.sessions = sessions;
-        CHECK(blockedClient.tick(config, activeSample, blockedApply).empty());
-        CHECK(!blockedApply.ran(addressAdd));
-        CHECK(!blockedApply.ran(routeAdd));
-        CHECK(blockedApply.files.count(ownedPath) == 0);
+  for (auto sessions : {Sessions::kActive, Sessions::kUnknown}) {
+    FakeEffects blocked_apply;
+    WiredLease blocked_client;
+    StartClient(blocked_apply, blocked_client, config, sample);
+    blocked_apply.safety_ = {false};
+    Observation active_sample = sample;
+    active_sample.sessions = sessions;
+    CHECK(blocked_client.Tick(config, active_sample, blocked_apply).empty());
+    CHECK(!blocked_apply.Ran(kAddressAdd));
+    CHECK(!blocked_apply.Ran(kRouteAdd));
+    CHECK(blocked_apply.files_.count(kOwnedPath) == 0);
 
-        blockedApply.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
-        blockedApply.commands.clear();
-        activeSample.carrier = false;
-        CHECK(blockedClient.tick(config, activeSample, blockedApply).empty());
-        CHECK(blockedApply.commands.empty());
-        CHECK(blockedApply.stopped.empty());
-        CHECK(blockedApply.files.count(ownedPath) == 1);
-    }
+    blocked_apply.files_[kOwnedPath] =
+        "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+    blocked_apply.commands_.clear();
+    active_sample.carrier = false;
+    CHECK(blocked_client.Tick(config, active_sample, blocked_apply).empty());
+    CHECK(blocked_apply.commands_.empty());
+    CHECK(blocked_apply.stop_calls_ == 0);
+    CHECK(blocked_apply.files_.count(kOwnedPath) == 1);
+  }
 
-    FakeEffects addressFailure;
-    WiredLease addressFailureClient;
-    startClient(addressFailure, addressFailureClient, config, sample);
-    addressFailure.failedCommands = {addressAdd};
-    CHECK(addressFailureClient.tick(config, sample, addressFailure) == "DHCP address failed");
-    CHECK(addressFailure.files.count(ownedPath) == 0);
-    CHECK(addressFailure.dnsCalls == 0);
+  FakeEffects address_failure;
+  WiredLease address_failure_client;
+  StartClient(address_failure, address_failure_client, config, sample);
+  address_failure.failed_commands_ = {kAddressAdd};
+  CHECK(address_failure_client.Tick(config, sample, address_failure) ==
+        "DHCP address failed");
+  CHECK(address_failure.files_.count(kOwnedPath) == 0);
+  CHECK(address_failure.dns_calls_ == 0);
 
-    FakeEffects routeFailure;
-    WiredLease routeFailureClient;
-    startClient(routeFailure, routeFailureClient, config, sample);
-    routeFailure.failedCommands = {routeAdd};
-    CHECK(routeFailureClient.tick(config, sample, routeFailure) == "wired main route failed");
-    CHECK(routeFailure.files[ownedPath] == "eth0\n192.168.137.10/24\n\n\n");
-    CHECK(routeFailure.dnsCalls == 0);
+  FakeEffects route_failure;
+  WiredLease route_failure_client;
+  StartClient(route_failure, route_failure_client, config, sample);
+  route_failure.failed_commands_ = {kRouteAdd};
+  CHECK(route_failure_client.Tick(config, sample, route_failure) ==
+        "wired main route failed");
+  CHECK(route_failure.files_[kOwnedPath] == "eth0\n192.168.137.10/24\n\n\n");
+  CHECK(route_failure.dns_calls_ == 0);
 
-    FakeEffects recordFailure;
-    WiredLease recordFailureClient;
-    startClient(recordFailure, recordFailureClient, config, sample);
-    recordFailure.writeResult = false;
-    CHECK(recordFailureClient.tick(config, sample, recordFailure) == "wired lease record write failed");
-    CHECK(recordFailure.writeAttempts == 1);
-    CHECK(recordFailure.files.count(ownedPath) == 0);
-    CHECK(recordFailure.ran(addressAdd));
-    CHECK(recordFailure.ran(routeAdd));
+  FakeEffects record_failure;
+  WiredLease record_failure_client;
+  StartClient(record_failure, record_failure_client, config, sample);
+  record_failure.write_result_ = false;
+  CHECK(record_failure_client.Tick(config, sample, record_failure) ==
+        "wired lease record write failed");
+  CHECK(record_failure.write_attempts_ == 1);
+  CHECK(record_failure.files_.count(kOwnedPath) == 0);
+  CHECK(record_failure.Ran(kAddressAdd));
+  CHECK(record_failure.Ran(kRouteAdd));
 
-    FakeEffects dnsFailure;
-    WiredLease dnsFailureClient;
-    startClient(dnsFailure, dnsFailureClient, config, sample);
-    dnsFailure.dnsResult = false;
-    CHECK(dnsFailureClient.tick(config, sample, dnsFailure) == "Ubuntu DNS update failed");
-    CHECK(dnsFailure.files[ownedPath] == "eth0\n192.168.137.10/24\n192.168.137.1\n\n");
-    CHECK(dnsFailure.dnsCalls == 1);
+  FakeEffects dns_failure;
+  WiredLease dns_failure_client;
+  StartClient(dns_failure, dns_failure_client, config, sample);
+  dns_failure.dns_result_ = false;
+  CHECK(dns_failure_client.Tick(config, sample, dns_failure) ==
+        "Ubuntu DNS update failed");
+  CHECK(dns_failure.files_[kOwnedPath] ==
+        "eth0\n192.168.137.10/24\n192.168.137.1\n\n");
+  CHECK(dns_failure.dns_calls_ == 1);
 
-    FakeEffects deleteFailure;
-    WiredLease deleteFailureClient;
-    startClient(deleteFailure, deleteFailureClient, config, sample);
-    deleteFailure.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
-    deleteFailure.address = "192.168.137.10/24";
-    deleteFailure.failedCommands = {"/system/bin/ip addr del 192.168.137.10/24 dev eth0"};
-    CHECK(!deleteFailureClient.release(config, deleteFailure));
-    CHECK(deleteFailure.files.count(ownedPath) == 1);
-    CHECK(deleteFailure.stopped.size() == 1);
+  FakeEffects delete_failure;
+  WiredLease delete_failure_client;
+  StartClient(delete_failure, delete_failure_client, config, sample);
+  delete_failure.files_[kOwnedPath] =
+      "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+  delete_failure.address_ = "192.168.137.10/24";
+  delete_failure.failed_commands_ = {
+      "/system/bin/ip addr del 192.168.137.10/24 dev eth0"};
+  CHECK(!delete_failure_client.Release(config, delete_failure));
+  CHECK(delete_failure.files_.count(kOwnedPath) == 1);
+  CHECK(delete_failure.stop_calls_ == 1);
 
-    FakeEffects releasedEffects;
-    WiredLease releasedClient;
-    startClient(releasedEffects, releasedClient, config, sample);
-    releasedEffects.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
-    releasedEffects.address = "192.168.137.10/24";
-    releasedEffects.routes = "default via 192.168.137.1 dev eth0";
-    Observation noCarrier = sample;
-    noCarrier.carrier = false;
-    CHECK(releasedClient.tick(config, noCarrier, releasedEffects).empty());
-    CHECK(releasedEffects.stopped.size() == 1);
-    CHECK(releasedEffects.files.count(ownedPath) == 0);
-    releasedEffects.commands.clear();
-    CHECK(releasedClient.tick(config, noCarrier, releasedEffects).empty());
-    CHECK(releasedEffects.commands.empty());
-    CHECK(releasedEffects.stopped.size() == 1);
+  FakeEffects released_effects;
+  WiredLease released_client;
+  StartClient(released_effects, released_client, config, sample);
+  released_effects.files_[kOwnedPath] =
+      "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+  released_effects.address_ = "192.168.137.10/24";
+  released_effects.routes_ = "default via 192.168.137.1 dev eth0";
+  Observation no_carrier = sample;
+  no_carrier.carrier = false;
+  CHECK(released_client.Tick(config, no_carrier, released_effects).empty());
+  CHECK(released_effects.stop_calls_ == 1);
+  CHECK(released_effects.files_.count(kOwnedPath) == 0);
+  released_effects.commands_.clear();
+  CHECK(released_client.Tick(config, no_carrier, released_effects).empty());
+  CHECK(released_effects.commands_.empty());
+  CHECK(released_effects.stop_calls_ == 1);
 
-    FakeEffects unsafeRelease;
-    unsafeRelease.safety = {false};
-    unsafeRelease.files[ownedPath] = "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
-    unsafeRelease.files[offerPath] = "eth0\n\n\n\n";
-    WiredLease unsafeClient;
-    CHECK(!unsafeClient.release(config, unsafeRelease));
-    CHECK(unsafeRelease.commands.empty());
-    CHECK(unsafeRelease.files.count(ownedPath) == 1);
-    CHECK(unsafeRelease.files.count(offerPath) == 1);
+  FakeEffects unsafe_release;
+  unsafe_release.safety_ = {false};
+  unsafe_release.files_[kOwnedPath] =
+      "eth0\n192.168.137.10/24\n192.168.137.1\n\n";
+  unsafe_release.files_[kOfferPath] = "eth0\n\n\n\n";
+  WiredLease unsafe_client;
+  CHECK(!unsafe_client.Release(config, unsafe_release));
+  CHECK(unsafe_release.commands_.empty());
+  CHECK(unsafe_release.files_.count(kOwnedPath) == 1);
+  CHECK(unsafe_release.files_.count(kOfferPath) == 1);
 
-    FakeEffects otherInterface;
-    otherInterface.files[ownedPath] = "wlan0\n192.168.137.10/24\n192.168.137.1\n\n";
-    WiredLease otherInterfaceClient;
-    CHECK(!otherInterfaceClient.release(config, otherInterface));
-    CHECK(otherInterface.commands.empty());
-    CHECK(otherInterface.files.count(ownedPath) == 1);
+  FakeEffects other_interface;
+  other_interface.files_[kOwnedPath] =
+      "wlan0\n192.168.137.10/24\n192.168.137.1\n\n";
+  WiredLease other_interface_client;
+  CHECK(!other_interface_client.Release(config, other_interface));
+  CHECK(other_interface.commands_.empty());
+  CHECK(other_interface.files_.count(kOwnedPath) == 1);
+  TestStopFailure();
+  TestWiredRecovery();
 }

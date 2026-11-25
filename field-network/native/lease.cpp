@@ -1,82 +1,162 @@
 #include "lease.hpp"
-#include "lease_data.hpp"
+
 #include <sstream>
+
+#include "lease_data.hpp"
+#include "network_utils.hpp"
+
 namespace {
-const auto offer=std::string(stateDir)+"wired.offer", owned=std::string(stateDir)+"wired.owned";
-const std::string ip="/system/bin/ip";
-constexpr const char* metric="42700";
-constexpr const char* proto="186";
-bool hasTokenPair(const std::string& line,const std::string& a,const std::string& b) {
-    std::istringstream in(line);std::string prev,cur;
-    while(in>>cur) {if(prev==a && cur==b) return true;prev=cur;} return false;
+const std::string kOfferPath = std::string(kStateDirectory) + "wired.offer";
+const std::string kOwnedPath = std::string(kStateDirectory) + "wired.owned";
+const std::string kIpCommand = "/system/bin/ip";
+constexpr char kRouteMetric[] = "42700";
+constexpr char kRouteProtocol[] = "186";
+
+bool HasTokenPair(const std::string& line, const std::string& first,
+                  const std::string& second) {
+  std::istringstream input(line);
+  std::string previous;
+  std::string current;
+  while (input >> current) {
+    if (previous == first && current == second) return true;
+    previous = current;
+  }
+  return false;
 }
-bool hasAddress(LeaseEffects& effects,const std::string& iface,const std::string& cidr) {
-    auto r=effects.run({ip,"-o","-4","addr","show","dev",iface});
-    return r.code==0 && hasTokenPair(r.output,"inet",cidr);
+
+bool HasAddress(WiredLeaseEffects& effects, const std::string& interface,
+                const std::string& cidr) {
+  CommandResult result =
+      effects.Run({kIpCommand, "-o", "-4", "addr", "show", "dev", interface});
+  return result.code == 0 && HasTokenPair(result.output, "inet", cidr);
 }
-bool hasRoute(LeaseEffects& effects,const Lease& l) {
-    auto r=effects.run({ip,"-4","route","show","table","main","default","dev",l.iface});
-    std::istringstream lines(r.output);std::string line;
-    while(r.code==0 && std::getline(lines,line)) if(hasTokenPair(line,"via",l.router)) return true;
+
+bool HasRoute(WiredLeaseEffects& effects, const Lease& lease) {
+  CommandResult result =
+      effects.Run({kIpCommand, "-4", "route", "show", "table", "main",
+                   "default", "dev", lease.interface});
+  std::istringstream lines(result.output);
+  std::string line;
+  while (result.code == 0 && std::getline(lines, line)) {
+    if (HasTokenPair(line, "via", lease.router)) return true;
+  }
+  return false;
+}
+}  // namespace
+
+bool WiredLease::Clean(const Config& config, WiredLeaseEffects& effects) {
+  Lease old;
+  if (!old.Read(effects.ReadFile(kOwnedPath))) return true;
+  if (old.interface != config.ethernet_interface || !effects.SessionsIdle())
     return false;
+  if (!old.router.empty()) {
+    effects.Run({kIpCommand, "route", "del", "default", "via", old.router,
+                 "dev", old.interface, "proto", kRouteProtocol, "metric",
+                 kRouteMetric});
+  }
+  if (!old.cidr.empty() && HasAddress(effects, old.interface, old.cidr)) {
+    if (!effects.SessionsIdle()) return false;
+    if (effects.Run({kIpCommand, "addr", "del", old.cidr, "dev", old.interface})
+            .code != 0) {
+      return false;
+    }
+  }
+  effects.RemoveFile(kOwnedPath);
+  return true;
 }
+
+bool WiredLease::Release(const Config& config, WiredLeaseEffects& effects) {
+  if (!effects.SessionsIdle()) return false;
+  if (effects.HasDhcpClient() && !effects.StopDhcpClient()) return false;
+  effects.RemoveFile(kOfferPath);
+  return Clean(config, effects);
 }
-bool WiredLease::clean(const Config& cfg,LeaseEffects& effects) {
-    Lease old; if(!old.read(effects.readFile(owned))) return true;
-    if(old.iface!=cfg.eth || !effects.safe()) return false;
-    if(!old.router.empty()) effects.run({ip,"route","del","default","via",old.router,"dev",old.iface,"proto",proto,"metric",metric});
-    if(!old.cidr.empty() && hasAddress(effects,old.iface,old.cidr)) {
-        if(!effects.safe()) return false;
-        if(effects.run({ip,"addr","del",old.cidr,"dev",old.iface}).code!=0) return false;
+
+std::string WiredLease::Tick(const Config& config, const Observation& sample,
+                             WiredLeaseEffects& effects) {
+  if (!sample.carrier) {
+    if ((effects.HasDhcpClient() || !effects.ReadFile(kOwnedPath).empty()) &&
+        sample.sessions == Sessions::kIdle) {
+      Release(config, effects);
     }
-    effects.removeFile(owned);return true;
-}
-bool WiredLease::release(const Config& cfg,LeaseEffects& effects) {
-    if(!effects.safe()) return false;
-    if(pid>0) {effects.stopChild(pid);pid=-1;}
-    iface.clear();effects.removeFile(offer);return clean(cfg,effects);
-}
-std::string WiredLease::tick(const Config& cfg,const Observation& s,LeaseEffects& effects) {
-    if(!s.carrier) {
-        if((pid>0 || !effects.readFile(owned).empty()) && s.sessions==Sessions::Idle) release(cfg,effects);
-        return {};
+    return {};
+  }
+  if (effects.HasDhcpClient() && effects.DhcpClientExited()) {
+    // The effects adapter reaps the child and clears its ownership.
+  }
+  if (!effects.HasDhcpClient() &&
+      effects.SecondsNow() - last_start_seconds_ >= 15 &&
+      sample.sessions == Sessions::kIdle) {
+    last_start_seconds_ = effects.SecondsNow();
+    CommandResult main_routes =
+        effects.Run({kIpCommand, "-4", "route", "show", "table", "main",
+                     "default", "dev", config.ethernet_interface});
+    // Defer to Android DHCP, but renew a previously managed lease after
+    // restart.
+    if (!sample.dhcp || main_routes.output.empty() ||
+        !effects.ReadFile(kOwnedPath).empty()) {
+      if (!effects.SessionsIdle()) return {};
+      std::string executable = effects.HookExecutable();
+      if (executable.empty()) return "DHCP hook path unavailable";
+      effects.RemoveFile(kOfferPath);
+      if (!effects.LaunchDhcp(config.ethernet_interface, executable)) {
+        return "wired DHCP client launch failed";
+      }
+      return "wired DHCP requested";
     }
-    if(pid>0 && effects.childExited(pid)) {pid=-1;iface.clear();}
-    if(pid<0 && effects.secondsNow()-lastStart>=15 && s.sessions==Sessions::Idle) {
-        lastStart=effects.secondsNow();
-        auto main=effects.run({ip,"-4","route","show","table","main","default","dev",cfg.eth});
-        // Defer to a functioning Android DHCP client. A prior managed lease needs renewing after restart.
-        if(!s.dhcp || main.output.empty() || !effects.readFile(owned).empty()) {
-            if(!effects.safe()) return {};
-            auto executable=effects.hookExecutable();if(executable.empty()) return "DHCP hook path unavailable";
-            effects.removeFile(offer);pid=effects.launchDhcp(cfg.eth,executable);
-            if(pid<0) return "wired DHCP client launch failed";
-            iface=cfg.eth;return "wired DHCP requested";
-        }
+  }
+  Lease lease;
+  if (!effects.HasDhcpClient() || !lease.Read(effects.ReadFile(kOfferPath)) ||
+      lease.interface != config.ethernet_interface || !effects.SessionsIdle()) {
+    return {};
+  }
+  if (lease.cidr.empty()) {
+    Clean(config, effects);
+    return {};
+  }
+  Prefix prefix;
+  if (!ParsePrefix(lease.cidr, prefix)) return "invalid DHCP offer";
+  Lease old;
+  old.Read(effects.ReadFile(kOwnedPath));
+  if (old.interface == lease.interface &&
+      ((!old.cidr.empty() && old.cidr != lease.cidr) ||
+       (!old.router.empty() && old.router != lease.router))) {
+    if (!Clean(config, effects)) return "DHCP change deferred";
+    old = Lease{};
+  }
+  bool existing = HasAddress(effects, config.ethernet_interface, lease.cidr);
+  if (!existing) {
+    if (!effects.SessionsIdle()) return {};
+    if (effects
+            .Run({kIpCommand, "addr", "add", lease.cidr, "dev",
+                  config.ethernet_interface})
+            .code != 0) {
+      return "DHCP address failed";
     }
-    Lease l; if(pid<0 || !l.read(effects.readFile(offer)) || l.iface!=cfg.eth || !effects.safe()) return {};
-    if(l.cidr.empty()) {clean(cfg,effects);return {};}
-    Prefix p;if(!parsePrefix(l.cidr,p)) return "invalid DHCP offer";
-    Lease old;old.read(effects.readFile(owned));
-    if(old.iface==l.iface && ((!old.cidr.empty() && old.cidr!=l.cidr) || (!old.router.empty() && old.router!=l.router))) {
-        if(!clean(cfg,effects)) return "DHCP change deferred";
-        old=Lease{};
+  }
+  Lease record{config.ethernet_interface,
+               existing && old.cidr != lease.cidr ? "" : lease.cidr,
+               old.router,
+               {}};
+  // Keep Android policy tables and higher-priority routes intact.
+  if (!lease.router.empty() && !HasRoute(effects, lease)) {
+    if (!effects.SessionsIdle()) return {};
+    if (effects
+            .Run({kIpCommand, "route", "add", "default", "via", lease.router,
+                  "dev", config.ethernet_interface, "src",
+                  lease.cidr.substr(0, lease.cidr.find('/')), "proto",
+                  kRouteProtocol, "metric", kRouteMetric})
+            .code != 0) {
+      effects.WriteAtomically(kOwnedPath, record.Serialize());
+      return "wired main route failed";
     }
-    bool existing=hasAddress(effects,cfg.eth,l.cidr);
-    if(!existing) {
-        if(!effects.safe()) return {};
-        if(effects.run({ip,"addr","add",l.cidr,"dev",cfg.eth}).code!=0) return "DHCP address failed";
-    }
-    Lease record{cfg.eth,existing && old.cidr!=l.cidr?"":l.cidr,old.router,{}};
-    // Keep the Android policy tables and higher-priority routes intact.
-    if(!l.router.empty() && !hasRoute(effects,l)) {
-        if(!effects.safe()) return {};
-        if(effects.run({ip,"route","add","default","via",l.router,"dev",cfg.eth,"src",l.cidr.substr(0,l.cidr.find('/')),"proto",proto,"metric",metric}).code!=0)
-            { effects.atomicFile(owned,record.serialize());return "wired main route failed"; }
-        record.router=l.router;
-    }
-    auto serialized=record.serialize();bool changed=effects.readFile(owned)!=serialized;
-    if(changed && !effects.atomicFile(owned,serialized)) return "wired lease record write failed";
-    if(!effects.updateDns(l.dns)) return "Ubuntu DNS update failed";
-    return changed?"wired DHCP lease applied":"";
+    record.router = lease.router;
+  }
+  std::string serialized = record.Serialize();
+  bool changed = effects.ReadFile(kOwnedPath) != serialized;
+  if (changed && !effects.WriteAtomically(kOwnedPath, serialized)) {
+    return "wired lease record write failed";
+  }
+  if (!effects.UpdateDns(lease.dns)) return "Ubuntu DNS update failed";
+  return changed ? "wired DHCP lease applied" : "";
 }

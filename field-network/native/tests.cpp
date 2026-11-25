@@ -1,35 +1,81 @@
-#include "policy.hpp"
 #include <cstdio>
 #include <cstdlib>
-#define CHECK(expr) do { if(!(expr)) {std::fprintf(stderr,"line %d: %s\n",__LINE__,#expr);std::exit(1);} } while(false)
+
+#include "policy.hpp"
+
+#define CHECK(expression)                                           \
+  do {                                                              \
+    if (!(expression)) {                                            \
+      std::fprintf(stderr, "line %d: %s\n", __LINE__, #expression); \
+      std::exit(1);                                                 \
+    }                                                               \
+  } while (false)
+
 int main() {
-    Config c;
-    std::string json=R"({"version":1,"revision":12,"ethernetInterface":"eth0","wifiInterface":"wlan0","fallbackCidr":"192.168.137.203/24","hotspotCidr":"192.168.86.1/24","hotspotSsid":"RK3566-Field","dhcpWaitSeconds":45,"hotspotIdleSeconds":300,"staRetrySeconds":30,"linkFailureSeconds":30})";
-    CHECK(parseConfig(json,c)); CHECK(c.revision==12);
-    auto invalid=json; invalid.replace(invalid.find("192.168.86.1"),12,"192.168.137.1");
-    CHECK(!parseConfig(invalid,c)); CHECK(!parseConfig(json+"x",c));
-    CHECK(!parseConfig(json.substr(0,json.size()-1)+",\"version\":1}",c));
-    Sample s; s.ready=true; s.sessions=Sessions::Idle;
-    Policy p; CHECK(p.step(0,c,s).wireless==Action::None);
-    CHECK(p.step(44,c,s).wireless==Action::None);
-    s.sessions=Sessions::Active; CHECK(p.step(45,c,s).wireless==Action::None);
-    s.sessions=Sessions::Unknown; CHECK(p.step(46,c,s).wireless==Action::None);
-    s.sessions=Sessions::Idle; CHECK(p.step(47,c,s).wireless==Action::StartHotspot);
-    s.ap=true; p.step(48,c,s); CHECK(p.step(348,c,s).wireless==Action::None);
-    s.candidate=true; s.sessions=Sessions::Active; p.step(349,c,s);
-    s.sessions=Sessions::Idle; p.step(350,c,s); CHECK(p.step(649,c,s).wireless==Action::None);
-    CHECK(p.step(650,c,s).wireless==Action::TryStation);
-    p.retryStarted(650); s.ap=false;
-    CHECK(p.step(679,c,s).wireless==Action::None); CHECK(p.step(680,c,s).wireless==Action::StartHotspot);
-    s.wifiHealthy=true; CHECK(p.step(681,c,s).wireless==Action::None); CHECK(p.mode==Mode::Healthy);
-    CHECK(p.step(10000,c,s).wireless==Action::None); s.wifiHealthy=false;
-    p.step(10001,c,s); CHECK(p.step(10030,c,s).wireless==Action::None); CHECK(p.mode==Mode::Healthy);
-    p.step(10031,c,s); CHECK(p.mode==Mode::Waiting); CHECK(p.step(10075,c,s).wireless==Action::None);
-    CHECK(p.step(10076,c,s).wireless==Action::StartHotspot);
-    Policy w; s.carrier=true; w.step(0,c,s); auto d=w.step(45,c,s);
-    CHECK(d.assignFallback && d.wireless==Action::StartHotspot);
-    s.fallback=true; CHECK(!w.step(46,c,s).assignFallback); s.dhcp=true;
-    CHECK(w.step(47,c,s).wireless==Action::None); s.carrier=false; s.dhcp=false; s.fallback=false;
-    CHECK(w.step(48,c,s).wireless==Action::None); CHECK(w.step(92,c,s).wireless==Action::None);
-    CHECK(w.step(93,c,s).wireless==Action::StartHotspot);
+  Config config;
+  std::string json =
+      R"({"version":1,"revision":12,"ethernetInterface":"eth0","wifiInterface":"wlan0","fallbackCidr":"192.168.137.203/24","hotspotCidr":"192.168.86.1/24","hotspotSsid":"RK3566-Field","dhcpWaitSeconds":45,"hotspotIdleSeconds":300,"staRetrySeconds":30,"linkFailureSeconds":30})";
+  CHECK(ParseConfig(json, config));
+  CHECK(config.revision == 12);
+  std::string invalid = json;
+  invalid.replace(invalid.find("192.168.86.1"), 12, "192.168.137.1");
+  CHECK(!ParseConfig(invalid, config));
+  CHECK(!ParseConfig(json + "x", config));
+  CHECK(!ParseConfig(json.substr(0, json.size() - 1) + ",\"version\":1}",
+                     config));
+
+  Sample sample;
+  sample.ready = true;
+  sample.sessions = Sessions::kIdle;
+  Policy policy;
+  CHECK(policy.Step(0, config, sample).wireless == Action::kNone);
+  CHECK(policy.Step(44, config, sample).wireless == Action::kNone);
+  sample.sessions = Sessions::kActive;
+  CHECK(policy.Step(45, config, sample).wireless == Action::kNone);
+  sample.sessions = Sessions::kUnknown;
+  CHECK(policy.Step(46, config, sample).wireless == Action::kNone);
+  sample.sessions = Sessions::kIdle;
+  CHECK(policy.Step(47, config, sample).wireless == Action::kStartHotspot);
+  sample.hotspot_active = true;
+  policy.Step(48, config, sample);
+  CHECK(policy.Step(348, config, sample).wireless == Action::kNone);
+  sample.saved_wifi_candidate = true;
+  sample.sessions = Sessions::kActive;
+  policy.Step(349, config, sample);
+  sample.sessions = Sessions::kIdle;
+  policy.Step(350, config, sample);
+  CHECK(policy.Step(649, config, sample).wireless == Action::kNone);
+  CHECK(policy.Step(650, config, sample).wireless == Action::kTryStation);
+  policy.RetryStarted(650);
+  sample.hotspot_active = false;
+  CHECK(policy.Step(679, config, sample).wireless == Action::kNone);
+  CHECK(policy.Step(680, config, sample).wireless == Action::kStartHotspot);
+  sample.wifi_healthy = true;
+  CHECK(policy.Step(681, config, sample).wireless == Action::kNone);
+  CHECK(policy.GetMode() == Mode::kHealthy);
+  CHECK(policy.Step(10000, config, sample).wireless == Action::kNone);
+  sample.wifi_healthy = false;
+  policy.Step(10001, config, sample);
+  CHECK(policy.Step(10030, config, sample).wireless == Action::kNone);
+  CHECK(policy.GetMode() == Mode::kHealthy);
+  policy.Step(10031, config, sample);
+  CHECK(policy.GetMode() == Mode::kWaiting);
+  CHECK(policy.Step(10075, config, sample).wireless == Action::kNone);
+  CHECK(policy.Step(10076, config, sample).wireless == Action::kStartHotspot);
+
+  Policy wired;
+  sample.carrier = true;
+  wired.Step(0, config, sample);
+  Decision decision = wired.Step(45, config, sample);
+  CHECK(decision.assign_fallback && decision.wireless == Action::kStartHotspot);
+  sample.fallback = true;
+  CHECK(!wired.Step(46, config, sample).assign_fallback);
+  sample.dhcp = true;
+  CHECK(wired.Step(47, config, sample).wireless == Action::kNone);
+  sample.carrier = false;
+  sample.dhcp = false;
+  sample.fallback = false;
+  CHECK(wired.Step(48, config, sample).wireless == Action::kNone);
+  CHECK(wired.Step(92, config, sample).wireless == Action::kNone);
+  CHECK(wired.Step(93, config, sample).wireless == Action::kStartHotspot);
 }

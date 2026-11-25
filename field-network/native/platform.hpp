@@ -1,34 +1,102 @@
 #pragma once
-#include "policy.hpp"
+
 #include <string>
 #include <vector>
-#include <sys/types.h>
-constexpr const char* stateDir = "/data/vendor/field-network/";
-struct Observation : Sample {
-    std::string ethAddress, wifiAddress, apAddress, apInterface, sessionAddresses;
-    std::string tailnet, internet;
-    int frequency{};
-    bool sshListening{};
+
+#include "lease.hpp"
+#include "runtime.hpp"
+#include "ssh_supervisor.hpp"
+#include "wireless_recovery.hpp"
+
+std::vector<std::string> InterfaceIpv4Addresses(const std::string& interface);
+
+class AndroidSshOperations final : public SshOperations {
+ public:
+  AndroidSshOperations(CommandRunner& commands, StateStorage& storage)
+      : commands_(commands), storage_(storage) {}
+
+  SshObservation Observe() override;
+  bool SessionsIdle() override;
+  CommandResult ReadInitServiceState() override;
+  CommandResult RequestInitServiceStart() override;
+
+ private:
+  CommandRunner& commands_;
+  StateStorage& storage_;
 };
-struct Result { int code; std::string output; };
-Result run(std::vector<std::string>, unsigned timeoutMs = 3000);
-std::string readFile(const std::string&, size_t maxSize = 8192);
-bool atomicFile(const std::string&, const std::string&);
-int64_t secondsNow();
-class Platform {
-    pid_t dhcpPid{-1};
-    std::string dhcpNetwork;
-    int64_t healthAt{-60};
-    std::string tailnet{"unknown"}, internet{"unknown"};
-public:
-    Observation observe(const Config&);
-    bool safe();
-    std::string fallback(const Config&);
-    std::string startAp(const Config&);
-    std::string serviceAp(const Config&, const Observation&);
-    bool stopAp(const Config&);
-    std::string station(const Config&);
-    std::string startEthernet(const Config&);
-    std::string recoverSsh();
-    void stopDhcp();
+
+class AndroidWiredEffects final : public WiredLeaseEffects {
+ public:
+  AndroidWiredEffects(CommandRunner& commands, StateStorage& storage,
+                      Clock& clock, SshOperations& ssh)
+      : commands_(commands), storage_(storage), clock_(clock), ssh_(ssh) {}
+
+  CommandResult Run(const std::vector<std::string>& arguments,
+                    unsigned timeout_ms = 3000) override;
+  std::string ReadFile(const std::string& path) override;
+  bool WriteAtomically(const std::string& path,
+                       const std::string& contents) override;
+  void RemoveFile(const std::string& path) override;
+  int64_t SecondsNow() override;
+  bool SessionsIdle() override;
+  std::string HookExecutable() override;
+  bool HasDhcpClient() override;
+  bool LaunchDhcp(const std::string& interface,
+                  const std::string& executable) override;
+  bool DhcpClientExited() override;
+  bool StopDhcpClient() override;
+  bool UpdateDns(const std::string& nameservers) override;
+  bool EthernetInterfaceExists(const std::string& interface) override;
+  std::vector<std::string> InterfaceAddresses(
+      const std::string& interface) override;
+
+ private:
+  CommandRunner& commands_;
+  StateStorage& storage_;
+  Clock& clock_;
+  SshOperations& ssh_;
+  ChildProcess dhcp_client_;
+};
+
+class AndroidWirelessOperations final : public WirelessOperations {
+ public:
+  AndroidWirelessOperations(CommandRunner& commands, StateStorage& storage,
+                            SshOperations& ssh)
+      : commands_(commands), storage_(storage), ssh_(ssh) {}
+
+  CommandResult Run(const std::vector<std::string>& arguments,
+                    unsigned timeout_ms = 3000) override;
+  std::string ReadFile(const std::string& path, size_t limit = 8192) override;
+  std::vector<std::string> InterfaceAddresses(
+      const std::string& interface) override;
+  std::string ReadHotspotCredential() override;
+  bool SessionsIdle() override;
+  bool Ipv6Available() override;
+  bool HotspotDhcpRunning(const std::string& network) override;
+  bool StartHotspotDhcp(const std::vector<std::string>& arguments,
+                        const std::string& network) override;
+  bool StopHotspotDhcp() override;
+
+ private:
+  CommandRunner& commands_;
+  StateStorage& storage_;
+  SshOperations& ssh_;
+  ChildProcess hotspot_dhcp_;
+  std::string hotspot_dhcp_network_;
+};
+
+class NetworkObserver {
+ public:
+  NetworkObserver(CommandRunner& commands, StateStorage& storage, Clock& clock)
+      : commands_(commands), storage_(storage), clock_(clock) {}
+
+  Observation Observe(const Config& config, const SshObservation& ssh);
+
+ private:
+  CommandRunner& commands_;
+  StateStorage& storage_;
+  Clock& clock_;
+  int64_t health_seconds_ = -60;
+  std::string tailnet_state_ = "unknown";
+  std::string internet_validation_ = "unknown";
 };
