@@ -1,6 +1,6 @@
 # Android SSH 网络恢复服务：C++ 与 RAII 重构计划
 
-状态：2026-11-26 用户要求将代码推送至新建仓库、创建 issue，并在独立 worktree 开始实施本计划。重构范围为整个原生服务；不包含开发板部署。
+状态：2026-11-26 已在 `refactor/native-unix-raii` worktree 完成原生服务重构及主机/交叉构建验证，代码保存在该分支；尚未部署，不包含开发板验收。
 
 ## Problem Statement
 
@@ -117,7 +117,51 @@ Required coverage:
 
 Each implementation commit runs its focused tests and all existing policy/configuration tests; production changes additionally pass the Android ARM64 build with the existing warning policy. Actual board acceptance follows the approved recovery design and covers real public-key SSH over wired, hotspot, and available tailnet paths, including daemon restart and an active session across the recovery window. Build success alone does not establish SSH continuity. Reboot and live network changes require a separate execution/deployment task with an independent recovery path.
 
-This planning task has inspected tests and build configuration but has not run a baseline build, executed new tests, or accessed the board. Record the actual results during implementation rather than treating planned checks as completed validation.
+The initial planning stage inspected tests and build configuration without executing builds or accessing the board. The implementation-stage validation actually performed is recorded below; planned board checks remain outstanding.
+
+## Implementation Result
+
+2026-11-26 由 Kimi Code 按监督任务约束在指定 worktree 完成实现，Codex 负责设计、审查和独立验证；未访问开发板。
+
+### 最终的五个业务模块
+
+- `WiredRecovery`（`wired_recovery.hpp/.cpp`）协调有线初始化、有线策略、备用地址及租约生命周期。`WiredLease`（`lease.cpp`）保留原有租约行为缝；`WiredLeaseEffects` 提供有线命令、存储、时钟、SSH 新鲜检查和 DHCP 子进程能力。
+- `WirelessRecovery`（`wireless_recovery.hpp/.cpp`）统一热点与已保存 Wi-Fi 的互斥策略、重试和热点服务。它保留 Android 外部地址优先、转发隔离及自有 `dnsmasq` 生命周期；`WirelessOperations` 是可替换的无线适配边界。热点停止依次执行新鲜 idle 检查、DHCP 停止、第二次新鲜 idle 检查、`stop-softap`，避免失败清理或会话竞态后继续切换。
+- `SshSupervisor`（`ssh_supervisor.hpp/.cpp`）提供会话/监听器观察并节流 init 恢复。`SshOperations::SessionsIdle` 仍执行变更前的新鲜检查；Active 与 Unknown 均不放松保护。
+- `ConfigurationCoordinator`（`configuration_coordinator.hpp/.cpp`）持有期望/已应用配置状态，执行 revision 门控、会话保护、显式旧资源清理和原子应用。配置 JSON 格式及原因字符串未变。
+- `StatusReporting`（`status_reporting.hpp/.cpp`）为纯函数模块，不拥有状态。输出键、顺序、转义和换行由兼容测试固定。
+
+`main.cpp` 仅负责对象组合、采样、按显式模块顺序调用业务、持久化/报告和事件等待。`platform.cpp`、`lease_platform.cpp` 是 Android/POSIX 具体适配器；`runtime.hpp/.cpp` 提供命令、存储和时钟适配器。依赖由 `main` 持有并以借用引用注入。初始化归入各自恢复模块，循环先处理有线再处理无线，诊断原因取最后一个非空业务结果；接口变更前仍由具体操作复核会话。
+
+### 所有权与资源
+
+- `resources.hpp/.cpp`：`UniqueFd` 和可移动临时文件守卫。fd 在复制路径前即被持有；close 不在 EINTR 后盲目重试；移动赋值清理旧目标并解除源所有权；未提交临时文件仅清理由本次成功创建的路径。
+- `process.hpp/.cpp`：`ChildProcess` 非复制，保留非抛出移动构造但删除移动赋值；调用者使用可检查的 `ReplaceWith` 先停止旧子进程，失败时旧目标和替换源都保留原所有权。显式停止/等待处理 EINTR、ECHILD；命令进程组终止与单独 DHCP 子进程分开。析构器只做一次 best-effort 停止/回收，失败时向 stderr 写固定诊断，不再进行其他 PID 操作。`ChildProcessStopper` 是仅围绕停止失败的窄测试缝。
+- 管道、netlink socket、daemon lock、地址列表和目录均在获取后立即进入 RAII 所有者。DHCP argv 在 fork 前准备，父子关系检查与 parent-death signal 保留。
+- DNS 子进程文件工作在普通 C++ 函数返回后、最终 `_exit` 前完成析构。chroot、符号链接目标、权限和独占临时文件语义保留。
+- 地址、路由、热点及防火墙的持久网络变更仍是显式、会话门控操作，不由析构器执行。DHCP 停止失败会保留子进程/网络标签和租约记录，不删除地址或覆盖启动新子进程，后续操作可以重试。
+
+### 实际验证
+
+修改前 Linux 基线为 4/4 通过（policy、lease-data、dhcp-hook、wired-lease），Android 基线构建成功。最终 Linux 使用已安装的 WSL Ubuntu-22.04：
+
+```sh
+wsl.exe -d Ubuntu-22.04 -- bash -lc 'cmake -S /mnt/d/workspace/exp-AIoT-rk3566-kimi-refactor/field-network/native -B /tmp/rk3566-kimi-native-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug && cmake --build /tmp/rk3566-kimi-native-debug && ctest --test-dir /tmp/rk3566-kimi-native-debug --output-on-failure'
+```
+
+结果为 6/6 通过：`policy`、`lease-data`、`dhcp-hook`、`resources`、`wired-lease`、`workflows`。原有租约断言全部保留并迁移命名；新增覆盖五个模块的公开工作流、Active/Unknown 与新鲜检查、热点停止顺序、Android 地址优先、DHCP 停止失败重试、子进程替换失败保留双方所有权及成功替换、状态 JSON，以及真实 POSIX 描述符/临时文件/子进程移动、关闭、回收、停止、命令超时和 524288 字节输出上限。测试没有修改真实接口或主机 resolver。
+
+最终 Android 构建：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\workspace\exp-AIoT-rk3566-kimi-refactor\field-network\deploy\Build-Native.ps1 -Sdk D:\toolkit\androidsdk -OutputDirectory D:\workspace\exp-AIoT-rk3566-kimi-refactor\out\native-android-reviewed
+```
+
+NDK 28.2.13676358 / Clang 19.0.1、API 30、arm64-v8a、`c++_static` 构建成功，生产目标保留 `-Wall -Wextra -Werror`。所有原生 C++ 文件使用 NDK `clang-format` 和 `.clang-format` 的 Google 规则；命名另行审查。生产字符串逐项对比未发现旧字符串缺失，`git diff --check` 通过。
+
+### 验证限制
+
+没有物理开发板验收，没有验证真实 DHCP 续约、热点 SSH 连续性、Android/驱动无线切换或 SELinux 集成。没有在 Linux 主机执行生产 chroot DNS 更新，以避免接触主机 resolver；该路径仅完成代码审查和交叉构建。`/tmp` 构建目录在部分 WSL 调用间被环境清理，因此最终命令包含完整重新配置，而不是依赖缓存。
 
 ## Out of Scope
 

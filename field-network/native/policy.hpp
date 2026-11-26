@@ -1,32 +1,69 @@
 #pragma once
+
 #include <cstdint>
 #include <string>
+
 struct Config {
-    int revision = 1, wait = 45, idle = 300, retry = 30, failure = 30;
-    std::string eth = "eth0", wifi = "wlan0", fallback = "192.168.137.203/24";
-    std::string apCidr = "192.168.86.1/24", ssid = "RK3566-Field";
+  int revision = 1;
+  int dhcp_wait_seconds = 45;
+  int hotspot_idle_seconds = 300;
+  int sta_retry_seconds = 30;
+  int link_failure_seconds = 30;
+  std::string ethernet_interface = "eth0";
+  std::string wifi_interface = "wlan0";
+  std::string fallback_cidr = "192.168.137.203/24";
+  std::string hotspot_cidr = "192.168.86.1/24";
+  std::string hotspot_ssid = "RK3566-Field";
 };
-bool parseConfig(const std::string&, Config&);
+
+bool ParseConfig(const std::string& json, Config& config);
+
 struct Prefix {
-    uint32_t ip{}, mask{};
-    unsigned bits{};
-    bool overlaps(Prefix other) const { return ((ip ^ other.ip) & mask & other.mask) == 0; }
+  uint32_t ip = 0;
+  uint32_t mask = 0;
+  unsigned bits = 0;
+
+  bool Overlaps(Prefix other) const {
+    return ((ip ^ other.ip) & mask & other.mask) == 0;
+  }
 };
-bool parsePrefix(const std::string&, Prefix&);
-enum class Sessions { Unknown, Active, Idle };
-enum class Mode { Waiting, Hotspot, Retrying, Healthy };
-enum class Action { None, StartHotspot, TryStation };
+
+bool ParsePrefix(const std::string& text, Prefix& prefix);
+bool ParseHostPrefix(const std::string& text, Prefix& prefix);
+
+enum class Sessions { kUnknown, kActive, kIdle };
+enum class Mode { kWaiting, kHotspot, kRetrying, kHealthy };
+enum class Action { kNone, kStartHotspot, kTryStation };
+
 struct Sample {
-    bool ready{}, carrier{}, dhcp{}, fallback{}, ap{}, wifiHealthy{}, candidate{};
-    Sessions sessions = Sessions::Unknown;
+  bool ready = false;
+  bool carrier = false;
+  bool dhcp = false;
+  bool fallback = false;
+  bool hotspot_active = false;
+  bool wifi_healthy = false;
+  bool saved_wifi_candidate = false;
+  Sessions sessions = Sessions::kUnknown;
 };
-struct Decision { bool assignFallback{}; Action wireless = Action::None; };
+
+struct Decision {
+  bool assign_fallback = false;
+  Action wireless = Action::kNone;
+};
+
 class Policy {
-    int64_t started{-1}, ethSince{-1}, idleSince{-1}, badSince{-1};
-    bool previousCarrier{}, previousDhcp{};
-public:
-    Mode mode = Mode::Waiting;
-    Decision step(int64_t now, const Config&, const Sample&);
-    void retryStarted(int64_t now);
-    void restoreHealthy() { mode = Mode::Healthy; }
+ public:
+  Mode GetMode() const { return mode_; }
+  Decision Step(int64_t now, const Config& config, const Sample& sample);
+  void RetryStarted(int64_t now);
+  void RestoreHealthy() { mode_ = Mode::kHealthy; }
+
+ private:
+  int64_t started_ = -1;
+  int64_t ethernet_since_ = -1;
+  int64_t idle_since_ = -1;
+  int64_t unhealthy_since_ = -1;
+  bool previous_carrier_ = false;
+  bool previous_dhcp_ = false;
+  Mode mode_ = Mode::kWaiting;
 };
