@@ -29,6 +29,7 @@ struct Prefix {
 };
 
 bool ParsePrefix(const std::string& text, Prefix& prefix);
+bool ParseHostPrefix(const std::string& text, Prefix& prefix);
 
 enum class Sessions { kUnknown, kActive, kIdle };
 enum class Mode { kWaiting, kHotspot, kRetrying, kHealthy };

@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
   WiredRecovery wired(wired_effects);
   AndroidWirelessOperations wireless_operations(commands, storage,
                                                 ssh_operations);
-  WirelessRecovery wireless(wireless_operations, clock);
+  WirelessRecovery wireless(wireless_operations, clock, storage);
   SshSupervisor ssh(ssh_operations);
   NetworkObserver observer(commands, storage, clock);
   ConfigurationCoordinator configuration(storage, ssh_operations, wired,

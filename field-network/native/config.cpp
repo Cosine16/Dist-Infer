@@ -76,15 +76,6 @@ struct Reader {
   }
 };
 
-bool ParseHostPrefix(const std::string& text, Prefix& prefix) {
-  if (!ParsePrefix(text, prefix) || prefix.bits < 16 || prefix.bits > 30)
-    return false;
-  bool private_address = (prefix.ip >> 24) == 10 ||
-                         (prefix.ip >> 20) == 0xac1 ||
-                         (prefix.ip >> 16) == 0xc0a8;
-  return private_address && (prefix.ip & ~prefix.mask) != 0 &&
-         (prefix.ip | prefix.mask) != UINT32_MAX;
-}
 }  // namespace
 
 bool ParsePrefix(const std::string& text, Prefix& output) {
@@ -107,6 +98,17 @@ bool ParsePrefix(const std::string& text, Prefix& output) {
   if (!ParseUnsigned(text.substr(position), bits) || bits > 32) return false;
   output = {address, bits ? UINT32_MAX << (32 - bits) : 0u, bits};
   return true;
+}
+
+bool ParseHostPrefix(const std::string& text, Prefix& prefix) {
+  if (!ParsePrefix(text, prefix) || prefix.bits < 16 || prefix.bits > 30) {
+    return false;
+  }
+  bool private_address = (prefix.ip >> 24) == 10 ||
+                         (prefix.ip >> 20) == 0xac1 ||
+                         (prefix.ip >> 16) == 0xc0a8;
+  return private_address && (prefix.ip & ~prefix.mask) != 0 &&
+         (prefix.ip | prefix.mask) != UINT32_MAX;
 }
 
 bool ParseConfig(const std::string& json, Config& output) {
