@@ -2,6 +2,10 @@
 /dist/
 /artifacts/
 /state/
+/build/
+/compile_commands.json
+/.cache/clangd/
+/.cache/host-compile-commands.json
 /docs/rk3566/*.dtb
 /kimi-export-*.md
 *.apk
