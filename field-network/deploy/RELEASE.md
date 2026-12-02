@@ -2,6 +2,17 @@
 
 在 Windows PowerShell 7 中从仓库根目录运行。现有构建要求 Android NDK r28c、SDK CMake 3.22.1、Build Tools 36.0.0、Android 33 SDK 和 JDK 21。正式升级使用已有发行密钥。
 
+## 部署版本标签
+
+部署源码基线统一使用附注标签 `release/<模块名>/<A.B.C>`，其中 `A.B.C` 为三段数字版本号。例如 `release/field-network/0.1.0` 指向 field-network 模块的 `0.1.0` 部署基线。创建标签的提交必须已经完成该版本要求的审查、构建和验收；标签只标识获准部署的源码基线，不证明任何设备已经安装该版本。
+
+标签创建后不得移动或复用。源码、构建配置或部署内容发生变化时，应递增版本并创建新标签，不得覆盖旧标签。发布命令的 `-Version` 必须与标签末尾的三段版本号一致。
+
+```bash
+git tag -a release/field-network/0.1.0 <已验收提交> -m "field-network deployment 0.1.0"
+git push origin refs/tags/release/field-network/0.1.0
+```
+
 ```powershell
 ./field-network/deploy/Build-Release.ps1 -Version 1.0.0 -Sdk $sdk -Jdk $jdk -Keystore $keystore
 ```
