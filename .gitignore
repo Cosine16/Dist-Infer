@@ -1,7 +1,18 @@
+# IDE-local project metadata and indexes
+.idea/
+*.iml
+.cache/
+
+# Build outputs and generated compilation databases
 /out/
 /dist/
 /artifacts/
 /state/
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
 /docs/rk3566/*.dtb
 /kimi-export-*.md
 *.apk

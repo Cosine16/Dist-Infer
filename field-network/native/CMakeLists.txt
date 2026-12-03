@@ -1,7 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
+
 project(field_network LANGUAGES CXX)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Export compiler commands for clangd")
 
 add_library(policy STATIC policy.cpp config.cpp)
 add_library(lease-core STATIC lease_data.cpp dhcp_hook.cpp)
@@ -14,7 +17,9 @@ add_library(workflows STATIC
   configuration_coordinator.cpp
   status_reporting.cpp
 )
+
 target_link_libraries(workflows PUBLIC policy lease-core runtime-core)
+
 foreach(target policy lease-core runtime-core workflows)
   target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
 endforeach()
