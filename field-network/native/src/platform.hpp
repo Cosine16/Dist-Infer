@@ -8,8 +8,10 @@
 #include "ssh_supervisor.hpp"
 #include "wireless_recovery.hpp"
 
+/** @brief 返回指定接口当前的 IPv4 地址。 */
 std::vector<std::string> InterfaceIpv4Addresses(const std::string& interface);
 
+/** @brief 通过板端进程、网络状态和 Android init 实现 SSH 操作。 */
 class AndroidSshOperations final : public SshOperations {
  public:
   AndroidSshOperations(CommandRunner& commands, StateStorage& storage)
@@ -25,6 +27,7 @@ class AndroidSshOperations final : public SshOperations {
   StateStorage& storage_;
 };
 
+/** @brief 将有线恢复操作连接到板端命令、存储和 DHCP 子进程。 */
 class AndroidWiredEffects final : public WiredLeaseEffects {
  public:
   AndroidWiredEffects(CommandRunner& commands, StateStorage& storage,
@@ -58,6 +61,7 @@ class AndroidWiredEffects final : public WiredLeaseEffects {
   ChildProcess dhcp_client_;
 };
 
+/** @brief 将无线恢复操作连接到板端环境和热点 DHCP 子进程。 */
 class AndroidWirelessOperations final : public WirelessOperations {
  public:
   AndroidWirelessOperations(CommandRunner& commands, StateStorage& storage,
@@ -85,6 +89,7 @@ class AndroidWirelessOperations final : public WirelessOperations {
   std::string hotspot_dhcp_network_;
 };
 
+/** @brief 采集网卡、路由、Wi-Fi 和连通性，构造恢复流程所用快照。 */
 class NetworkObserver {
  public:
   NetworkObserver(CommandRunner& commands, StateStorage& storage, Clock& clock)

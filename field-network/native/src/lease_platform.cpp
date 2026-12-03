@@ -132,6 +132,7 @@ std::vector<std::string> AndroidWiredEffects::InterfaceAddresses(
   return InterfaceIpv4Addresses(interface);
 }
 
+// udhcpc 回调复用本可执行文件；只接受本服务启动的受控 hook 环境。
 int RunDhcpHook(const std::string& event) {
   if (geteuid() != 0 || Environment("FIELD_NETWORK_DHCP") != "1") return 1;
   DhcpHookInput input{Environment("interface"), Environment("ip"),

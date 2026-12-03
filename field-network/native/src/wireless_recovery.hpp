@@ -9,6 +9,7 @@
 #include "process.hpp"
 #include "runtime.hpp"
 
+/** @brief 无线恢复依赖的命令、接口、会话及热点 DHCP 操作。 */
 class WirelessOperations {
  public:
   virtual ~WirelessOperations() = default;
@@ -27,14 +28,22 @@ class WirelessOperations {
   virtual bool StopHotspotDhcp() = 0;
 };
 
+/**
+ * @brief 协调 STA、热点、地址及转发隔离的恢复。
+ * @details 自有地址与防火墙规则的记录用于重启恢复及延迟清理；操作前
+ *          按实际会话状态判断是否需要延期。
+ */
 class WirelessRecovery {
  public:
   WirelessRecovery(WirelessOperations& operations, Clock& clock,
                    StateStorage& storage);
 
+  /** @brief 根据当前采样推进无线恢复并持久化资源归属。 */
   std::string Recover(const Config& config, const Observation& sample,
                       int64_t now);
+  /** @brief 停止热点并尝试清理服务拥有的资源；失败时返回 false。 */
   bool StopHotspot(const Config& config);
+  /** @brief 重置策略和初始化状态，以便应用新配置。 */
   void ResetForConfiguration();
   void RestoreHealthy() { policy_.RestoreHealthy(); }
   Mode GetMode() const { return policy_.GetMode(); }
@@ -98,6 +107,8 @@ class WirelessRecovery {
   int64_t last_hotspot_seconds_ = -15;
   int64_t last_service_seconds_ = -10;
   std::string boot_id_;
+  // 地址和规则只代表本服务追踪的资源；pending 表示仍需尝试清理。
+  // dirty 标记这些内存状态需要重新写入归属记录。
   std::optional<OwnedAddress> owned_address_;
   std::vector<FirewallRule> owned_rules_;
   std::vector<FirewallRule> pending_rules_;

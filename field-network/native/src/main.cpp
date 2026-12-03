@@ -48,6 +48,11 @@ void WaitNext(int events) {
 }
 }  // namespace
 
+/**
+ * @brief 启动观察模式、常驻网络恢复循环，或处理 udhcpc 回调。
+ * @details --observe 只采样一次；--run 持续应用配置并恢复网络。
+ *          udhcpc 以事件名调用同一可执行文件，进入独立的 hook 分支。
+ */
 int main(int argc, char** argv) {
   if (argc == 2 && argv[1][0] != '-') return RunDhcpHook(argv[1]);
   if (argc != 2 || (std::string(argv[1]) != "--run" &&
@@ -56,6 +61,7 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  // 在入口组装真实系统能力；测试可以向工作流注入替身。
   ProcessCommandRunner commands;
   PosixStateStorage storage;
   MonotonicClock clock;
@@ -84,6 +90,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  // 单实例锁保护共享状态与网络资源；Netlink 事件用于提前唤醒循环。
   UniqueFd lock(open(StatePath("daemon.lock").c_str(),
                      O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_RDWR, 0600));
   if (!lock.IsValid() || flock(lock.Get(), LOCK_EX | LOCK_NB) < 0) return 1;
@@ -98,6 +105,7 @@ int main(int argc, char** argv) {
   }
 
   std::string last_status;
+  // 每轮先观察和应用配置，再恢复服务，最后发布状态并等待下一次采样。
   for (;;) {
     desired = storage.ReadFile(StatePath("config.json"));
     SshObservation ssh_observation = ssh.Observe();
@@ -106,6 +114,7 @@ int main(int argc, char** argv) {
     ConfigurationUpdate update =
         configuration.ApplyDesired(desired, observation);
     if (!update.reason.empty()) reason = update.reason;
+    // 配置生效可能改变接口或服务；后续恢复应使用新配置重新采样。
     if (update.applied) {
       ssh_observation = ssh.Observe();
       observation =

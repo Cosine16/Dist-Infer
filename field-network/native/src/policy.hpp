@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 
+/** @brief 已解析的现场网络配置；时间字段的单位为秒。 */
 struct Config {
   int revision = 1;
   int dhcp_wait_seconds = 45;
@@ -31,10 +32,14 @@ struct Prefix {
 bool ParsePrefix(const std::string& text, Prefix& prefix);
 bool ParseHostPrefix(const std::string& text, Prefix& prefix);
 
+/** @brief SSH 会话状态；未知状态不能当作空闲处理。 */
 enum class Sessions { kUnknown, kActive, kIdle };
+/** @brief 无线恢复策略所处阶段。 */
 enum class Mode { kWaiting, kHotspot, kRetrying, kHealthy };
+/** @brief 策略请求执行的无线动作。 */
 enum class Action { kNone, kStartHotspot, kTryStation };
 
+/** @brief 策略判断所需的网络与会话快照。 */
 struct Sample {
   bool ready = false;
   bool carrier = false;
@@ -46,15 +51,19 @@ struct Sample {
   Sessions sessions = Sessions::kUnknown;
 };
 
+/** @brief 一次策略计算产生的有线和无线动作建议。 */
 struct Decision {
   bool assign_fallback = false;
   Action wireless = Action::kNone;
 };
 
+/** @brief 保存计时与模式，根据采样推进恢复决策；不直接修改系统。 */
 class Policy {
  public:
   Mode GetMode() const { return mode_; }
+  /** @brief 消费当前时间（秒）和采样，更新内部状态并返回动作建议。 */
   Decision Step(int64_t now, const Config& config, const Sample& sample);
+  /** @brief 记录 STA 重试已开始的时间。 */
   void RetryStarted(int64_t now);
   void RestoreHealthy() { mode_ = Mode::kHealthy; }
 

@@ -32,6 +32,7 @@ WirelessRecovery::WirelessRecovery(WirelessOperations& operations, Clock& clock,
   RestoreOwnership();
 }
 
+// 只恢复同一次启动中写下的资源归属，避免清理重启后不属于本进程的资源。
 void WirelessRecovery::RestoreOwnership() {
   boot_id_ = storage_.ReadFile(kBootIdPath, 128);
   while (!boot_id_.empty() &&
@@ -280,6 +281,7 @@ void WirelessRecovery::ForgetRule(const FirewallRule& rule) {
   ownership_dirty_ = true;
 }
 
+// 待清理记录保留失败或延期的操作，后续循环可以继续尝试。
 bool WirelessRecovery::CleanupPendingResources() {
   std::vector<FirewallRule> pending = pending_rules_;
   bool rules_cleaned = DeleteRules(pending);

@@ -8,18 +8,22 @@
 #include "wired_recovery.hpp"
 #include "wireless_recovery.hpp"
 
+/** @brief 一次期望配置应用的结果和诊断。 */
 struct ConfigurationUpdate {
   bool applied = false;
   std::string reason;
 };
 
+/** @brief 校验并协调期望配置的切换，维护最近成功应用的配置。 */
 class ConfigurationCoordinator {
  public:
   ConfigurationCoordinator(StateStorage& storage, SshOperations& ssh,
                            WiredRecovery& wired, WirelessRecovery& wireless)
       : storage_(storage), ssh_(ssh), wired_(wired), wireless_(wireless) {}
 
+  /** @brief 从已应用配置的序列化内容恢复进程内状态。 */
   void Restore(const std::string& applied_json);
+  /** @brief 根据当前观察尝试应用期望配置，必要时推迟切换。 */
   ConfigurationUpdate ApplyDesired(const std::string& desired_json,
                                    const Observation& observation);
 

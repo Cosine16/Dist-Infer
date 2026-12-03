@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+/** @brief 外部命令的退出码和捕获输出；默认退出码表示未成功执行。 */
 struct CommandResult {
   int code = -1;
   std::string output;
@@ -19,6 +20,7 @@ class ChildProcessStopper {
   virtual bool Stop(pid_t pid) noexcept = 0;
 };
 
+/** @brief 独占子进程的生命周期，支持轮询、等待和停止。 */
 class ChildProcess {
  public:
   ChildProcess() noexcept = default;
@@ -52,6 +54,8 @@ class ChildProcess {
 
 // Command children own a process group. DHCP children use ChildProcess
 // directly.
+/** @brief 停止命令子进程及其进程组。 */
 void StopCommandProcessGroup(ChildProcess& child) noexcept;
+/** @brief 按参数数组执行命令并在超时后结束，返回退出码与输出。 */
 CommandResult RunCommand(const std::vector<std::string>& arguments,
                          unsigned timeout_ms = 3000);

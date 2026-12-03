@@ -4,6 +4,7 @@
 
 #include <string>
 
+/** @brief 独占文件描述符，在析构或重置时关闭；支持转移所有权。 */
 class UniqueFd {
  public:
   UniqueFd() noexcept = default;
@@ -26,6 +27,7 @@ class UniqueFd {
 
 enum class TemporaryFileMode { kReplace, kExclusive };
 
+/** @brief 管理临时文件，未提交时负责清理，用于安全发布文件内容。 */
 class TemporaryFile {
  public:
   TemporaryFile() noexcept = default;
@@ -40,7 +42,9 @@ class TemporaryFile {
                               TemporaryFileMode creation_mode) noexcept;
 
   bool IsValid() const noexcept { return descriptor_.IsValid(); }
+  /** @brief 写入内容并同步临时文件。 */
   bool WriteAndSync(const std::string& contents) noexcept;
+  /** @brief 将临时文件提交到目标路径。 */
   bool Commit(const std::string& destination) noexcept;
 
  private:
