@@ -33,7 +33,8 @@ bool HasAddress(WiredLeaseEffects& effects, const std::string& interface,
 
 bool HasRoute(WiredLeaseEffects& effects, const Lease& lease) {
   CommandResult result =
-      effects.Run({kIpCommand, "-4", "route", "show", "table", "main",
+      effects.Run({kIpCommand,
+         "-4", "route", "show", "table", "main",
                    "default", "dev", lease.interface});
   std::istringstream lines(result.output);
   std::string line;

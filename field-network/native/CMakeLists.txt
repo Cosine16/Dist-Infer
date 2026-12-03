@@ -8,9 +8,22 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Export compiler commands for cl
 
 include(cmake/FieldNetworkOptions.cmake)
 
-add_library(policy STATIC src/policy.cpp src/config.cpp)
-add_library(lease-core STATIC src/lease_data.cpp src/dhcp_hook.cpp)
-add_library(runtime-core STATIC src/resources.cpp src/process.cpp src/runtime.cpp src/network_utils.cpp)
+add_library(policy STATIC
+        src/policy.cpp
+        src/config.cpp
+)
+
+add_library(lease-core STATIC
+        src/lease_data.cpp
+        src/dhcp_hook.cpp
+)
+
+add_library(runtime-core STATIC
+        src/resources.cpp
+        src/process.cpp
+        src/runtime.cpp
+        src/network_utils.cpp
+)
 add_library(workflows STATIC
   src/lease.cpp
   src/wired_recovery.cpp
