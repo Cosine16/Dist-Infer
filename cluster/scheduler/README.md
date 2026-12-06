@@ -1,0 +1,112 @@
+# Inference scheduler: first vertical slice
+
+A standard-library Go HTTP service that forwards nonstreaming text chat requests to **one already-running** OpenAI-compatible backend. It does not start or stop inference processes.
+
+## Run locally
+
+Go 1.22 or newer is required; there are no third-party module dependencies.
+
+```sh
+cd cluster/scheduler
+go test ./...
+go run ./cmd/scheduler -config ./config.example.json
+```
+
+With the workspace's portable Windows toolchain, replace `go` with the absolute executable, for example:
+
+```powershell
+$go = "D:\workspace\exp-AIoT-rk3566\.cache\go1.27.4\go\bin\go.exe"
+& $go test ./...
+& $go run ./cmd/scheduler -config ./config.example.json
+```
+
+Open `http://127.0.0.1:8080/` for the embedded single-instance monitor. No separate frontend server or package installation is required.
+
+Edit a copy of `config.example.json` so `backend.url` points to the running backend's full chat-completions endpoint. Set each `backend_model` to the model name or alias expected by that backend. The scheduler sends this value only to the backend; it never returns or logs it.
+
+```sh
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.5-0.8b-q8","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64,"temperature":0.2}'
+```
+
+## Static configuration
+
+Configuration is loaded and fully validated once at startup. Restart to change it. Unknown fields, malformed durations, invalid URLs, missing values, duplicate model IDs, and nonpositive limits prevent startup.
+
+| Field | Required | Default / rule |
+| --- | --- | --- |
+| `listen_address` | No | `127.0.0.1:8080`; `host:port`, numeric port 1–65535 |
+| `max_request_body_bytes` | No | `1048576` (1 MiB); allowed range 1–16777216 (16 MiB) |
+| `execution_timeout` | No | `"120s"`; positive Go duration string |
+| `monitor.instance_id` | No | `"default"`; nonempty stable instance identity without surrounding whitespace |
+| `monitor.refresh_interval` | No | `"5s"`; positive Go duration string |
+| `backend.url` | Yes | Absolute `http` or `https` URL; no userinfo, query, or fragment |
+| `models` | Yes | At least one mapping; public `id` values must be unique |
+| `models[].id` | Yes | Nonempty cluster model ID without surrounding whitespace |
+| `models[].backend_model` | Yes | Nonblank backend model name; may be a local backend path |
+
+The example binds only to loopback. A field-network address such as `192.168.50.2:8080` must be configured explicitly. This slice has no authentication, TLS, or source allowlist; do not expose it to untrusted networks. Configuring an address does not change firewall or network settings.
+
+The HTTP server also uses 5-second read-header, 15-second request-read, and 60-second idle timeouts. Its write timeout is the configured execution timeout plus 15 seconds. Successful backend responses are limited to 4 MiB.
+
+## Single-instance monitor
+
+The scheduler serves the browser page at `GET /`, its module at `GET /monitor.mjs`, and a read-only snapshot at `GET /api/v1/monitor/status`. Monitor endpoints reject query parameters and methods other than GET.
+
+The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at`, `refresh_interval_ms`, and a configuration summary containing only public model IDs and their count. `alive` means the status API responded; `ready` means configuration loaded and the HTTP service can accept requests. Neither value asserts inference-backend or model health. Backend URLs and backend model names are not exposed.
+
+The page refreshes at the configured interval and aborts a status request after one interval so a hung request cannot block later refreshes. It uses its own last-successful reception time rather than the board clock: after three intervals without a successful snapshot it displays `状态过期`, and a failed or timed-out request displays `监视中断 / 未知`. In both cases the last successful snapshot remains explicitly labelled instead of being presented as current.
+
+## Supported inference request contract
+
+For inference, only `POST /v1/chat/completions` is supported. Query parameters and other inference endpoints are rejected.
+
+- `model`: required, nonempty configured cluster model ID.
+- `messages`: required, at least one message. Each message contains only `role` and `content`.
+- `messages[].role`: `system`, `user`, or `assistant`.
+- `messages[].content`: required, nonempty JSON string. Arrays and other multimodal shapes are rejected.
+- `max_tokens`: optional positive integer; explicit `null` is rejected.
+- `temperature`: optional number from 0 through 2 inclusive; explicit `null` is rejected.
+
+Every other field is rejected rather than ignored, including `stream` (even when `false`), `tools`, `tool_choice`, response-format controls, and message `tool_calls`. This service never produces a streaming response.
+
+The backend receives only `model`, `messages`, and whichever optional parameters were supplied. `model` is replaced with its configured `backend_model`; the other supported values retain their meaning. Incoming authorization and other headers are not forwarded.
+
+A successful response is rebuilt with a scheduler-generated ID, `object: "chat.completion"`, the public cluster model ID, text `choices`, and optional token `usage`. Backend model names, IDs, extension fields, and error bodies are not forwarded. Generated message text itself is returned unchanged.
+
+## Errors and dispatch behavior
+
+Errors use the JSON shape `{"error":{"message":"...","type":"..."}}` and never include backend response bodies, backend URLs, or backend model paths.
+
+| Condition | HTTP status | `error.type` |
+| --- | --- | --- |
+| Invalid JSON, unsupported field/feature, invalid parameter, or oversized request | 400 | `invalid_request_error` |
+| Unknown cluster model | 404 | `model_not_found` |
+| Unknown endpoint | 404 | `not_found` |
+| Wrong method | 405 | `invalid_request_error` |
+| Backend HTTP 4xx/5xx | Same status | `backend_error` |
+| Backend connection failure | 502 | `backend_unavailable` |
+| Backend redirect, invalid/oversized success response, or other invalid backend status | 502 | `backend_error` |
+| Execution timeout, including response-body reading | 504 | `backend_timeout` |
+
+A request is dispatched at most once. Redirects are not followed, and there is no retry after connection failure, timeout, or an HTTP backend error. Client cancellation is propagated through the backend request context, although a backend may already have performed work.
+
+Each request emits one JSON log record to standard error with request ID, public model ID, dispatch flag, status, total duration, and (when dispatched) execution duration and the static backend instance label `default`. Startup logs include only listen address and model count. Prompts, completions, backend URLs/model names, credentials, and backend bodies are not logged.
+
+## Verification and cross-build
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+node --test internal/scheduler/monitor.test.mjs
+go build ./cmd/scheduler
+GOOS=linux GOARCH=arm64 go build -o scheduler-linux-arm64 ./cmd/scheduler
+```
+
+Go tests use local `httptest` HTTP backends and cover mapping, strict request rejection, response/log sanitization, body and execution bounds, backend errors, connection failure, redirects, single dispatch, and monitor HTTP contracts. Browser tests use Node's built-in test runner with injected fetch, clock, and timer boundaries to cover rendering, automatic refresh, stale snapshots, and monitoring-channel failure. Cross-building is not device or live-backend validation.
+
+## Deliberately out of scope
+
+Inference-backend health probing and backend readiness, queues, concurrency scheduling, multiple backends, round robin, persistent jobs, graceful drain, remote lifecycle control, authentication/TLS, streaming, tools, and multimodal input belong to later work. This slice assumes the configured backend is already available when a request arrives.

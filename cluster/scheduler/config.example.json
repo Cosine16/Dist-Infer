@@ -1,0 +1,18 @@
+{
+  "listen_address": "127.0.0.1:8080",
+  "max_request_body_bytes": 1048576,
+  "execution_timeout": "120s",
+  "monitor": {
+    "instance_id": "local-scheduler",
+    "refresh_interval": "5s"
+  },
+  "backend": {
+    "url": "http://127.0.0.1:8081/v1/chat/completions"
+  },
+  "models": [
+    {
+      "id": "qwen3.5-0.8b-q8",
+      "backend_model": "qwen3.5-0.8b-q8"
+    }
+  ]
+}
