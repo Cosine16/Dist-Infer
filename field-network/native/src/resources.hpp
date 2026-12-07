@@ -4,7 +4,11 @@
 
 #include <string>
 
-/** @brief 独占文件描述符，在析构或重置时关闭；支持转移所有权。 */
+/**
+ * @brief Owns and closes one POSIX file descriptor; move operations transfer ownership.
+ * @details Release transfers responsibility to the caller. Reset closes the currently
+ *          owned descriptor before adopting the supplied one.
+ */
 class UniqueFd {
  public:
   UniqueFd() noexcept = default;
@@ -27,7 +31,11 @@ class UniqueFd {
 
 enum class TemporaryFileMode { kReplace, kExclusive };
 
-/** @brief 管理临时文件，未提交时负责清理，用于安全发布文件内容。 */
+/**
+ * @brief Owns a temporary file and removes it on destruction unless committed.
+ * @details Commit provides rename-based atomic visibility, not a parent-directory
+ *          durability guarantee after sudden power loss.
+ */
 class TemporaryFile {
  public:
   TemporaryFile() noexcept = default;
@@ -42,9 +50,12 @@ class TemporaryFile {
                               TemporaryFileMode creation_mode) noexcept;
 
   bool IsValid() const noexcept { return descriptor_.IsValid(); }
-  /** @brief 写入内容并同步临时文件。 */
+  /** @brief Writes all content and fsyncs the temporary file before commit. */
   bool WriteAndSync(const std::string& contents) noexcept;
-  /** @brief 将临时文件提交到目标路径。 */
+  /**
+   * @brief Renames the temporary file to destination and releases cleanup ownership.
+   * @return False on failure; the temporary path remains owned for cleanup or retry.
+   */
   bool Commit(const std::string& destination) noexcept;
 
  private:
