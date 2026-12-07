@@ -54,7 +54,8 @@ class TemporaryFile {
   bool WriteAndSync(const std::string& contents) noexcept;
   /**
    * @brief Renames the temporary file to destination and releases cleanup ownership.
-   * @return False on failure; the temporary path remains owned for cleanup or retry.
+   * @return False on failure. The object still cleans up an uncommitted path, but
+   *         another commit attempt requires a new TemporaryFile with a valid FD.
    */
   bool Commit(const std::string& destination) noexcept;
 
