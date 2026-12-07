@@ -1,3 +1,45 @@
+<#
+.SYNOPSIS
+Symbolizes a native tombstone offline against its matching symbols archive.
+
+.DESCRIPTION
+Safely extracts the symbols ZIP, verifies package and ELF identity, and requires
+one consistent target-module Build ID before invoking llvm-symbolizer. Only
+relative PCs belonging to field-networkd are symbolized; other modules and
+unsupported frames retain their original records. The output directory must not
+exist. Success produces report.json and the matching source snapshot.
+
+.PARAMETER Tombstone
+Existing UTF-8 tombstone text file. Alias: TombstonePath.
+
+.PARAMETER SymbolsArchive
+Matching symbols ZIP produced by Build-Release.ps1. Alias: SymbolsPath.
+
+.PARAMETER OutputDirectory
+New report directory. Existing paths are rejected and never overwritten.
+
+.PARAMETER Sdk
+Android SDK root used to locate NDK tools. Defaults to ANDROID_HOME.
+
+.PARAMETER NdkVersion
+NDK version directory. Defaults to 28.2.13676358.
+
+.PARAMETER ReadElfPath
+Optional explicit llvm-readelf path; overrides SDK-based discovery.
+
+.PARAMETER SymbolizerPath
+Optional explicit llvm-symbolizer path; overrides SDK-based discovery.
+
+.OUTPUTS
+A FileInfo for the new report.json. The report directory also retains the source snapshot.
+
+.EXAMPLE
+./field-network/deploy/Resolve-NativeCrash.ps1 -Tombstone $tombstone -SymbolsArchive $symbolsZip -Sdk $sdk -OutputDirectory "$PWD/out/crash-report"
+
+.NOTES
+The tombstone and symbols archive are read-only inputs. Temporary extraction and
+report staging are cleaned on failure; a missing or mismatched Build ID fails before symbolization.
+#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][Alias('TombstonePath')][string] $Tombstone,
