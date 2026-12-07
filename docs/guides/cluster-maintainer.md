@@ -93,3 +93,16 @@ GOOS=linux GOARCH=arm64 go build -o scheduler-linux-arm64 ./cmd/scheduler
 - 浏览器导出入口用 JSDoc 说明 DOM、注入边界、状态和生命周期。
 - 注释解释超时、取消、不重试、脱敏和时钟选择的原因，不逐行复述代码。
 - 发现当前行为与文档不一致时先确认事实；需要改变行为的修复另立提交。
+
+## 9. 后续学习目录
+
+需要修改对应逻辑时再深入，不要求一次读完。每个条目都要回到当前公开测试验证理解。
+
+| 学习主题 | 与 cluster 的关系及待回答问题 | 精选资料 |
+| --- | --- | --- |
+| Go context | 取消和截止时间怎样跨请求传播，为什么 CancelFunc 不等待工作真正结束？ | Go 官方 [Context 教程](https://go.dev/blog/context) 与 [context 包](https://pkg.go.dev/context) |
+| HTTP 幂等与重试 | 请求已执行但响应丢失时，为什么盲目重试会改变效果，请求标识能解决什么？ | [RFC 9110 §9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) 与 AWS Builders’ Library 的 [Making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/) |
+| 墙上与单调时间 | 为什么服务端观测时间适合展示，而浏览器新鲜度判断需要自己的接收时间？ | [Go time 包](https://pkg.go.dev/time) 中 monotonic clock 的说明 |
+| JSON 缺失、`null` 与零值 | 为什么普通指针不足以区分所有输入状态，合法零值如何保留？ | [Go encoding/json](https://pkg.go.dev/encoding/json) 的 unmarshalling 规则 |
+| 浏览器超时与取消 | 为什么 Promise 竞速不等于取消，AbortSignal 如何真正传给 fetch？ | MDN [Promise.race](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/race) 与 [AbortController](https://developer.mozilla.org/en-US/docs/Web/API/AbortController) |
+| 状态机建模 | 如何把健康、过期、失败和恢复写成明确优先级，而不是相互覆盖的布尔值？ | David Harel 的 [Statecharts 原始论文](https://doi.org/10.1016/0167-6423(87)90035-9) |
