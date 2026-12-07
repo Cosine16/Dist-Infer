@@ -23,7 +23,12 @@ class ConfigurationCoordinator {
 
   /** @brief 从已应用配置的序列化内容恢复进程内状态。 */
   void Restore(const std::string& applied_json);
-  /** @brief 根据当前观察尝试应用期望配置，必要时推迟切换。 */
+  /**
+   * @brief Applies a newer valid configuration only when SSH safety gates permit it.
+   * @details The supplied observation is an early rejection, not proof that cleanup
+   *          remains safe. A fresh session check is required before resource changes;
+   *          recovery operations recheck again because sessions may appear mid-switch.
+   */
   ConfigurationUpdate ApplyDesired(const std::string& desired_json,
                                    const Observation& observation);
 

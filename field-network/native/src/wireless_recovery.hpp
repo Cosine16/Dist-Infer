@@ -32,6 +32,8 @@ class WirelessOperations {
  * @brief 协调 STA、热点、地址及转发隔离的恢复。
  * @details 自有地址与防火墙规则的记录用于重启恢复及延迟清理；操作前
  *          按实际会话状态判断是否需要延期。
+ * @note Active and unknown sessions both defer destructive work. A prior sample
+ *       cannot replace the fresh SessionsIdle check beside the actual operation.
  */
 class WirelessRecovery {
  public:

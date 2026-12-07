@@ -32,7 +32,11 @@ struct Prefix {
 bool ParsePrefix(const std::string& text, Prefix& prefix);
 bool ParseHostPrefix(const std::string& text, Prefix& prefix);
 
-/** @brief SSH 会话状态；未知状态不能当作空闲处理。 */
+/**
+ * @brief SSH session evidence used by recovery safety gates.
+ * @details Unknown is fail-closed: unreadable or unclassified sessions must not
+ *          become idle. Only kIdle permits actions that may interrupt SSH.
+ */
 enum class Sessions { kUnknown, kActive, kIdle };
 /** @brief 无线恢复策略所处阶段。 */
 enum class Mode { kWaiting, kHotspot, kRetrying, kHealthy };

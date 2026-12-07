@@ -18,7 +18,12 @@ struct SshObservation {
 class SshOperations {
  public:
   virtual ~SshOperations() = default;
+  /** @brief Returns current SSH evidence; unclassified connections are unknown, not idle. */
   virtual SshObservation Observe() = 0;
+  /**
+   * @brief Reobserves sessions immediately before a potentially disruptive operation.
+   * @return True only for confirmed idle; active, unknown, and read failures return false.
+   */
   virtual bool SessionsIdle() = 0;
   virtual CommandResult ReadInitServiceState() = 0;
   virtual CommandResult RequestInitServiceStart() = 0;

@@ -22,7 +22,10 @@ class WiredLeaseEffects {
                                const std::string& contents) = 0;
   virtual void RemoveFile(const std::string& path) = 0;
   virtual int64_t SecondsNow() = 0;
-  /** @brief 实时确认 SSH 会话是否空闲，供潜在中断操作前复查。 */
+  /**
+   * @brief Reobserves SSH beside each operation that could interrupt a session.
+   * @return True only for confirmed idle; active, unknown, and read failures defer work.
+   */
   virtual bool SessionsIdle() = 0;
   /** @brief 返回作为 DHCP hook 使用的可执行文件路径。 */
   virtual std::string HookExecutable() = 0;
