@@ -45,6 +45,10 @@ export function startMonitor(root, options = {}) {
     return root.querySelector(`[data-field="${name}"]`);
   }
 
+  // Presentation states: healthy means the latest fetch succeeded with both
+  // alive and ready; unhealthy means it succeeded with either one false. Stale
+  // means the last success is over three intervals old and no later attempt has
+  // failed. Unknown means the latest attempt failed or timed out; it outranks stale.
   function renderSnapshot(snapshot) {
     const healthy = snapshot.alive && snapshot.ready;
     root.dataset.state = healthy ? "healthy" : "unhealthy";
