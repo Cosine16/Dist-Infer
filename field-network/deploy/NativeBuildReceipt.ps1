@@ -1,3 +1,44 @@
+<#
+.SYNOPSIS
+Captures or seals provenance for an IDE-built native daemon.
+
+.DESCRIPTION
+Start records source and Git state before an IDE CMake Tools build and refuses to
+overwrite an existing receipt. Seal is the caller's explicit assertion that the
+IDE build completed; it revalidates inputs, CMake configuration, architecture,
+debug information, ELF hash, and Build ID before marking the receipt sealed.
+Timestamps alone never establish that an artifact is current.
+
+.PARAMETER Start
+Captures a new receipt in the captured state. The receipt path must not already exist.
+
+.PARAMETER Seal
+Validates and seals a previously captured receipt after the IDE build completes.
+
+.PARAMETER BuildDirectory
+IDE CMake build directory containing field-networkd and its cache.
+
+.PARAMETER Receipt
+Path of the receipt JSON to create or seal.
+
+.PARAMETER Sdk
+Android SDK root used to locate the matching NDK tools.
+
+.PARAMETER NdkVersion
+NDK version directory. Defaults to 28.2.13676358.
+
+.OUTPUTS
+Status text. Provenance is persisted in the receipt JSON.
+
+.EXAMPLE
+./field-network/deploy/NativeBuildReceipt.ps1 -Start -BuildDirectory $build -Receipt $receipt -Sdk $sdk
+
+.EXAMPLE
+./field-network/deploy/NativeBuildReceipt.ps1 -Seal -BuildDirectory $build -Receipt $receipt -Sdk $sdk
+
+.NOTES
+After sealing, pass the same receipt to Build-Release.ps1 -NativeBuildReceipt.
+#>
 [CmdletBinding(DefaultParameterSetName = 'Start')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Start')][switch] $Start,
