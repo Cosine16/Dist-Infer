@@ -36,8 +36,8 @@
 
 | 语言或格式 | 当前区域 | 机器事实来源 |
 | --- | --- | --- |
-| C++17 | Native 主循环、策略、工作流、平台适配和测试 | C++ 构建配置与 clang-format 配置 |
-| CMake | Native 主机/Android 构建和 CTest 登记 | 当前 CMake 配置 |
+| [C++17](cpp-cmake.md) | Native 主循环、策略、工作流、平台适配和测试 | C++ 构建配置与 clang-format 配置 |
+| [CMake](cpp-cmake.md) | Native 主机/Android 构建和 CTest 登记 | 当前 CMake 配置 |
 | Go 1.22 | cluster scheduler 的 HTTP、配置与监视状态 | Go module 声明、gofmt、go vet |
 | 原生 JavaScript、HTML、CSS | cluster scheduler 的嵌入式浏览器监视器 | 浏览器标准与 Node 测试 |
 | PowerShell | Native 构建/发布/诊断入口、cluster 推理实验入口 | 各入口声明的实际兼容版本 |
