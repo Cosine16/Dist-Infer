@@ -23,6 +23,7 @@ class SshOperations {
   /**
    * @brief Reobserves sessions immediately before a potentially disruptive operation.
    * @return True only for confirmed idle; active, unknown, and read failures return false.
+   * @see Sessions for the shared fail-closed contract and regression evidence.
    */
   virtual bool SessionsIdle() = 0;
   virtual CommandResult ReadInitServiceState() = 0;

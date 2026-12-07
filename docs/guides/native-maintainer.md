@@ -85,7 +85,7 @@ ctest --test-dir out/native-host --output-on-failure --no-tests=error
 
 Linux 主机应登记六组测试：`policy`、`lease-data`、`dhcp-hook`、`resources`、`wired-lease`、`workflows`。Windows/MinGW 只运行通用三组时，不能声称覆盖 UNIX 的进程、FD 和工作流回归。
 
-复杂安全契约应对应可执行场景，例如：
+复杂安全契约应对应可执行场景。`stop-session-deferral-inactive-retry` 与 `transition-dhcp-stop-session` 共同证明 SSH 安全门在延期和配置切换中的行为；`matching-external-deletion` 证明相同外部地址不会被认领或删除。例如：
 
 ```sh
 ./out/native-host/workflow-test matching-external-deletion

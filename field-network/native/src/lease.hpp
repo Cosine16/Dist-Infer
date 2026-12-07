@@ -25,6 +25,7 @@ class WiredLeaseEffects {
   /**
    * @brief Reobserves SSH beside each operation that could interrupt a session.
    * @return True only for confirmed idle; active, unknown, and read failures defer work.
+   * @see Sessions for the shared fail-closed contract and regression evidence.
    */
   virtual bool SessionsIdle() = 0;
   /** @brief 返回作为 DHCP hook 使用的可执行文件路径。 */
