@@ -11,6 +11,9 @@ import (
 	"strings"
 )
 
+// optional distinguishes an absent field, an explicit null, and a present value.
+// A plain pointer cannot preserve all three states: validation rejects null while
+// forBackend still forwards present zero values such as temperature=0.
 type optional[T any] struct {
 	value T
 	set   bool
@@ -51,6 +54,8 @@ type requestError struct {
 
 func (e *requestError) Error() string { return e.message }
 
+// decodeChatRequest enforces the public JSON boundary: known fields only, exactly
+// one object, and supported values. Errors are reduced to safe public messages.
 func decodeChatRequest(body io.Reader) (chatRequest, error) {
 	var request chatRequest
 	decoder := json.NewDecoder(body)
@@ -118,6 +123,8 @@ func (r chatRequest) validate() error {
 	return nil
 }
 
+// forBackend includes only options that were present in the validated request.
+// Omitted options remain absent; present zero values are intentionally forwarded.
 func (r chatRequest) forBackend(model string) backendRequest {
 	request := backendRequest{Model: model, Messages: r.Messages}
 	if r.MaxTokens.set {
