@@ -1,3 +1,31 @@
+<#
+.SYNOPSIS
+Configures and builds the Android ARM64 field-network daemon.
+
+.DESCRIPTION
+Uses the SDK CMake 3.22.1, Ninja, and the selected NDK to configure a C++17
+arm64-v8a/android-30 RelWithDebInfo build. After configuration, the script copies
+the Android compile_commands.json to the repository root for clangd. This build
+and copy do not constitute on-device network or SSH validation.
+
+.PARAMETER Sdk
+Android SDK root. Defaults to ANDROID_HOME.
+
+.PARAMETER NdkVersion
+NDK version directory under the SDK. Defaults to 28.2.13676358.
+
+.PARAMETER OutputDirectory
+CMake build directory. Defaults to rk3566-field-network-arm64 under the temp directory.
+
+.PARAMETER ConfigureOnly
+Stops before compilation. Configuration and the root compilation-database copy still occur.
+
+.EXAMPLE
+./field-network/deploy/Build-Native.ps1 -Sdk $sdk -OutputDirectory "$PWD/out/native-android"
+
+.EXAMPLE
+./field-network/deploy/Build-Native.ps1 -ConfigureOnly -OutputDirectory "$PWD/out/clangd-android"
+#>
 [CmdletBinding()]
 param(
     [string] $Sdk = $env:ANDROID_HOME,
