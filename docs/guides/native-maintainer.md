@@ -101,3 +101,19 @@ Linux 主机应登记六组测试：`policy`、`lease-data`、`dhcp-hook`、`res
 - 安全注释链接同一个公开回归场景，不在多个模块写出相互漂移的规则。
 - 只改注释时运行受影响测试，并在最终交付运行完整主机矩阵。
 - 若修正文档需要改变行为，停止当前文档提交，另建问题。
+
+## 9. 后续学习目录
+
+这些条目不是当前算法的替代品，也不要求一次读完。需要修改对应实现时，先带着问题阅读一项资料，再结合公开测试和实板证据。
+
+| 学习主题 | 与 Native 的关系及待回答问题 | 精选资料 |
+| --- | --- | --- |
+| 状态机建模 | 策略的等待、热点、重试和健康状态如何显式转换，而不是堆叠布尔标志？ | David Harel 的 [Statecharts 原始论文](https://doi.org/10.1016/0167-6423(87)90035-9) |
+| 单调时钟 | 系统调时、NTP 调整和 suspend 分别怎样影响超时与租约计时？ | Linux [clock_gettime(2)](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) |
+| DHCP | Discover/Offer/Request/ACK、续约、重新绑定和失效在协议中如何定义？ | [RFC 2131: Dynamic Host Configuration Protocol](https://www.rfc-editor.org/rfc/rfc2131.html) |
+| CIDR 与前缀 | 前缀长度、地址块、聚合和最长前缀匹配的规范语义是什么？ | [RFC 4632: CIDR](https://www.rfc-editor.org/rfc/rfc4632.html)；它是标准而非通俗子网教程 |
+| Netlink 与 `/proc` | 事件通知和即时快照分别能证明什么，读取失败为什么不能当作明确空闲？ | [Linux man-pages 索引](https://man7.org/linux/man-pages/index.html) 中的 `netlink(7)`、`proc(5)` |
+| 进程组与 `PDEATHSIG` | 进程组/会话如何继承，父线程先退出或凭据变化时信号语义是什么？ | Linux man-pages 的 `credentials(7)` 与 [PR_SET_PDEATHSIG](https://man7.org/linux/man-pages/man2/pr_set_pdeathsig.2const.html) |
+| RAII 与资源所有权 | 如何用资源句柄让提前返回和异常路径也确定清理，谁拥有原始指针？ | [C++ Core Guidelines: R.1](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rr-raii) |
+| ZIP path traversal | 为什么归档项不能直接拼接到目标目录，绝对路径与 `..` 如何逃逸？ | Snyk Security Research 的 [Zip Slip 原始研究](https://security.snyk.io/research/zip-slip-vulnerability) |
+| ELF Build ID | 原始二进制、stripped 二进制和独立调试文件如何通过同一 Build ID 对应？ | GDB 官方 [Separate Debug Files](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Separate-Debug-Files.html) |
