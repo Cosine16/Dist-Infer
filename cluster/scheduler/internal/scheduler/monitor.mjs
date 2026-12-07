@@ -8,6 +8,25 @@ async function fetchStatus({ signal }) {
   return response.json();
 }
 
+/**
+ * Starts the embedded single-instance monitor.
+ *
+ * The root supplies data-refresh-interval-ms and descendants with data-field values
+ * state, instance, alive, ready, observed-at, models, notice, and last-success.
+ * Options are deterministic test seams; production uses fetch, browser timers, and Date.now.
+ *
+ * @param {object} root Monitor root element.
+ * @param {object} [options] Injected behavior boundaries.
+ * @param {(args:{signal:AbortSignal})=>Promise<object>} [options.fetchSnapshot]
+ * @param {()=>number} [options.now]
+ * @param {Function} [options.schedule]
+ * @param {Function} [options.unschedule]
+ * @param {Function} [options.scheduleTimeout]
+ * @param {Function} [options.unscheduleTimeout]
+ * @returns {{ready:Promise<void>, refresh:()=>Promise<void>, checkFreshness:()=>boolean, stop:()=>void}}
+ * The ready Promise settles after the first attempt, including failure; it is not the
+ * snapshot's service-ready flag. stop cancels only the interval, not an active request.
+ */
 export function startMonitor(root, options = {}) {
   const fetchSnapshot = options.fetchSnapshot ?? fetchStatus;
   const schedule = options.schedule ?? globalThis.setInterval;
@@ -40,6 +59,8 @@ export function startMonitor(root, options = {}) {
   function renderSuccess(snapshot) {
     monitoringFailed = false;
     lastSnapshot = snapshot;
+    // Browser receipt time drives freshness. The server's observed_at remains
+    // display data, so board and browser wall-clock offsets cannot trigger stale.
     lastSuccessAt = now();
     root.dataset.lastKnown = "false";
     field("notice").hidden = true;
@@ -60,6 +81,8 @@ export function startMonitor(root, options = {}) {
   }
 
   function refresh() {
+    // Concurrent callers share one attempt. The race bounds a hung attempt and
+    // aborts fetch; finally releases the gate even if an injected fetch ignores abort.
     if (inFlight) return inFlight;
     const controller = new AbortController();
     let timeout;
@@ -83,6 +106,8 @@ export function startMonitor(root, options = {}) {
   }
 
   function checkFreshness() {
+    // A failed or timed-out request remains unknown until recovery; its age must
+    // not overwrite the more actionable monitoring-interruption state with stale.
     if (monitoringFailed || !lastSnapshot || now() - lastSuccessAt <= staleAfterMs) return false;
     root.dataset.state = "stale";
     field("state").textContent = "状态过期";
