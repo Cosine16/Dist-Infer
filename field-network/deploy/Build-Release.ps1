@@ -1,3 +1,47 @@
+<#
+.SYNOPSIS
+Builds and publishes a paired field-network deployment and symbols release.
+
+.DESCRIPTION
+Builds the Android ARM64 daemon and APK, verifies source and ELF identity, and
+creates a deployment ZIP plus a matching symbols ZIP. Both destinations must be
+absent. The pair is validated before publication; a failed second move removes
+only the newly published first output when its hash is still unchanged. No device
+installation or on-device acceptance is performed.
+
+.PARAMETER Version
+Three-part release version, optionally with a prerelease suffix. It must match the reviewed release tag.
+
+.PARAMETER Sdk
+Android SDK root containing the required NDK, CMake, and Android build tools.
+
+.PARAMETER Jdk
+JDK root used by the APK build.
+
+.PARAMETER Keystore
+Existing signing keystore for a signed release. Required unless Evaluation is selected.
+
+.PARAMETER Evaluation
+Creates an evaluation APK with an ephemeral signature and an evaluation-labelled release.
+
+.PARAMETER Alias
+APK signing key alias. Defaults to fieldnet.
+
+.PARAMETER NativeBuildReceipt
+Optional sealed receipt for an IDE-built daemon. Repository, source, configuration, and ELF identity must still match.
+
+.OUTPUTS
+FileInfo objects for the published deployment and symbols ZIP archives.
+
+.EXAMPLE
+./field-network/deploy/Build-Release.ps1 -Version 1.0.0 -Sdk $sdk -Jdk $jdk -Keystore $keystore
+
+.EXAMPLE
+./field-network/deploy/Build-Release.ps1 -Version 1.0.0 -Sdk $sdk -Jdk $jdk -Evaluation -NativeBuildReceipt $receipt
+
+.NOTES
+Release tags, outputs, and symbol-retention policy are defined in RELEASE.md.
+#>
 [CmdletBinding(DefaultParameterSetName = 'Signed')]
 param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$')]
