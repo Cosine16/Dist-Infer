@@ -37,7 +37,8 @@ bool ParseHostPrefix(const std::string& text, Prefix& prefix);
  * @details Unknown is fail-closed: unreadable or unclassified sessions must not
  *          become idle. Only kIdle permits actions that may interrupt SSH.
  * @note Shared evidence is the workflow regressions stop-session-deferral-inactive-retry
- *       and transition-dhcp-stop-session in the [Native maintainer guide](../../../docs/guides/native-maintainer.md).
+ *       and transition-dhcp-stop-session, plus the wired-lease scenario where a
+ *       session changes before address deletion. See the [Native maintainer guide](../../../docs/guides/native-maintainer.md).
  */
 enum class Sessions { kUnknown, kActive, kIdle };
 /** @brief 无线恢复策略所处阶段。 */

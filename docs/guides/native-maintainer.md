@@ -93,6 +93,8 @@ Linux 主机应登记六组测试：`policy`、`lease-data`、`dhcp-hook`、`res
 ./out/native-host/workflow-test stop-session-deferral-inactive-retry
 ```
 
+`wired-lease` 测试没有单项名称参数；运行 `ctest --test-dir out/native-host --output-on-failure -R "^wired-lease$"` 可覆盖 active/unknown 阻止地址与路由变更，以及地址盘点后、删除前会话变化所触发的 fail-closed 复查。该场景与上述 workflow 回归共同作为 SSH 接口注释的证据。
+
 主机工作流使用 fake effects，不执行真实 Android `/proc`、系统命令或驱动。Android 交叉构建另按构建文档执行；交叉构建成功仍不等于实板验收。
 
 ## 8. 修改注释或接口时的检查
