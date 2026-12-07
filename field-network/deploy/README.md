@@ -1,6 +1,12 @@
 # RK3566 安装和验证
 
-开发机使用 NDK r28c 的 Clang 交叉编译。执行 Build-Native.ps1，默认输出位于 Windows 临时目录 rk3566-field-network-arm64。保留带符号的构建副本，只向设备部署已核对架构的 ARM64 构件。主机 LLDB 随该 NDK 安装；调试与常态运行分别测量资源。
+开发机使用 NDK r28c 的 Clang 交叉编译。执行 Build-Native.ps1，默认输出位于 Windows 临时目录 rk3566-field-network-arm64。发布时保留带符号的构建副本，并同时生成不部署到板端的 `-symbols.zip`；只向设备部署已核对架构的 ARM64 构件。主机 LLDB 随该 NDK 安装；调试与常态运行分别测量资源。
+
+### 发布符号与离线诊断
+
+`Build-Release.ps1` 现在配对生成原有部署 ZIP 和同名 `-symbols.zip`，后者包含未剥离 ELF、Build ID/哈希清单及精确源码快照。普通构建入口不变；需要通过 IDE CMake Tools 验证已完成构建时，按 [发布说明](RELEASE.md) 使用 `NativeBuildReceipt.ps1 -Start`、IDE 构建、`-Seal`（显式完成断言）、`Build-Release.ps1 -NativeBuildReceipt` 的顺序。receipt 会核对实际缓存配置、ELF 和构建前后输入，不以时间戳作为构件证明。
+
+本地 tombstone 使用 `Resolve-NativeCrash.ps1` 配合符号 ZIP 和 NDK 离线解析。脚本先验证 ELF 及目标模块 Build ID，仅符号化本模块相对 PC，保留系统帧，并输出报告和源码快照。完整命令、非覆盖输出约束及脚本回归测试入口见 [RELEASE.md](RELEASE.md)。
 
 ### clangd 编译数据库
 
