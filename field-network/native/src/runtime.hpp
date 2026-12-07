@@ -35,7 +35,11 @@ class StateStorage {
   /** @brief 读取最多 limit 字节；读取失败或超过限制时返回空字符串。 */
   virtual std::string ReadFile(const std::string& path,
                                size_t limit = 8192) = 0;
-  /** @brief 原子替换文件内容；成功返回 true。 */
+  /**
+   * @brief Publishes contents by atomic replacement and reports whether it succeeded.
+   * @details Atomic visibility does not fsync the parent directory or guarantee
+   *          durability across sudden power loss.
+   */
   virtual bool WriteAtomically(const std::string& path,
                                const std::string& contents) = 0;
   virtual void RemoveFile(const std::string& path) = 0;

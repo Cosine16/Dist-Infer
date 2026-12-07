@@ -45,7 +45,12 @@ class WiredLeaseEffects {
       const std::string& interface) = 0;
 };
 
-/** @brief 管理本服务发起的有线 DHCP 客户端及其租约资源。 */
+/**
+ * @brief Manages the daemon-owned DHCP child and its wired lease resources.
+ * @details An equal address or route is not proof of ownership. Only resources
+ *          actually added by this service, or retained in its owned record after a
+ *          partial failure, are eligible for later cleanup; external state is kept.
+ */
 class WiredLease {
  public:
   /**

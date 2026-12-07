@@ -31,7 +31,9 @@ class WirelessOperations {
 /**
  * @brief 协调 STA、热点、地址及转发隔离的恢复。
  * @details 自有地址与防火墙规则的记录用于重启恢复及延迟清理；操作前
- *          按实际会话状态判断是否需要延期。
+ *          按实际会话状态判断是否需要延期。 Ownership records are accepted only
+ *          for the current machine boot. Observing an identical address or rule never
+ *          creates ownership; pending entries retain failed or deferred cleanup work.
  * @note Active and unknown sessions both defer destructive work. A prior sample
  *       cannot replace the fresh SessionsIdle check beside the actual operation.
  */
@@ -109,8 +111,8 @@ class WirelessRecovery {
   int64_t last_hotspot_seconds_ = -15;
   int64_t last_service_seconds_ = -10;
   std::string boot_id_;
-  // 地址和规则只代表本服务追踪的资源；pending 表示仍需尝试清理。
-  // dirty 标记这些内存状态需要重新写入归属记录。
+  // Owned entries were created by this service. Pending entries still require
+  // cleanup attempts; dirty means the ownership record must be republished.
   std::optional<OwnedAddress> owned_address_;
   std::vector<FirewallRule> owned_rules_;
   std::vector<FirewallRule> pending_rules_;
