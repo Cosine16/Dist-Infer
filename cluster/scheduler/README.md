@@ -2,6 +2,8 @@
 
 A standard-library Go HTTP service that forwards nonstreaming text chat requests to **one already-running** OpenAI-compatible backend. It does not start or stop inference processes.
 
+For the module map, request/monitor reading paths, and maintainer verification boundaries, see the [cluster maintainer guide (中文)](../../docs/guides/cluster-maintainer.md).
+
 ## Run locally
 
 Go 1.22 or newer is required; there are no third-party module dependencies.

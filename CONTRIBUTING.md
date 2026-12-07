@@ -38,7 +38,7 @@ Triage 标签的含义见 [标签映射](docs/agents/triage-labels.md)。
 
 | 区域 | 当前验证入口 |
 | --- | --- |
-| cluster scheduler | [Scheduler README](cluster/scheduler/README.md)：Go 测试、go vet、Node 浏览器测试和构建 |
+| cluster scheduler | [Scheduler README](cluster/scheduler/README.md) 与 [维护者导读](docs/guides/cluster-maintainer.md)：Go 测试、go vet、Node 浏览器测试和构建 |
 | Native 维护者导读 | [模块地图、阅读路径与主机测试](docs/guides/native-maintainer.md) |
 | Native Android | [Native 构建与部署](field-network/deploy/README.md)：工具链、交叉构建和部署约束 |
 | Native 外部契约 | [接口说明](field-network/INTERFACES.md)：CLI、配置、状态、权限和镜像依赖 |
