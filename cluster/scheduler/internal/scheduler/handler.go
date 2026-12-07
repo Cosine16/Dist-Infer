@@ -40,11 +40,15 @@ func NewHandler(cfg config.Config, logger *slog.Logger) http.Handler {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
+	// Request IDs are process-local and restart with the scheduler; they are not
+	// persistent cluster-wide job identifiers.
 	requestID := fmt.Sprintf("req-%016x", h.nextID.Add(1))
 	writer := &statusWriter{ResponseWriter: w}
 	writer.Header().Set("X-Request-ID", requestID)
 
 	model := ""
+	// dispatched records entry into one backend execution attempt. It does not
+	// prove that the backend received, completed, or successfully applied it.
 	dispatched := false
 	var execution time.Duration
 	defer func() {

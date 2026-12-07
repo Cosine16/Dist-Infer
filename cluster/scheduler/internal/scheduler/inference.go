@@ -34,6 +34,9 @@ func newInferenceExecutor(backendURL string, timeout time.Duration) *inferenceEx
 	}
 }
 
+// execute applies parent cancellation and the configured deadline to connection
+// and response-body reading. Redirects are not followed and failures are not
+// retried: after an interrupted POST, another attempt could duplicate inference.
 func (e *inferenceExecutor) execute(parent context.Context, requestID, publicModel string, request backendRequest) (chatCompletion, *failure) {
 	ctx, cancel := context.WithTimeout(parent, e.timeout)
 	defer cancel()
@@ -65,6 +68,7 @@ func (e *inferenceExecutor) execute(parent context.Context, requestID, publicMod
 		return chatCompletion{}, &failure{http.StatusBadGateway, "backend_error", "inference backend returned an unsupported redirect or status"}
 	}
 
+	// The extra byte distinguishes a response at the exact limit from overflow.
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxBackendResponseBytes+1))
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
