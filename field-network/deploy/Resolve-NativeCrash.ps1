@@ -4,8 +4,9 @@ Symbolizes a native tombstone offline against its matching symbols archive.
 
 .DESCRIPTION
 Safely extracts the symbols ZIP, verifies package and ELF identity, and requires
-one consistent target-module Build ID before invoking llvm-symbolizer. Only
-relative PCs belonging to field-networkd are symbolized; other modules and
+one consistent target-module Build ID before invoking llvm-symbolizer. An explicit
+frame Build ID must match; a missing frame ID uses that verified module identity.
+Only relative PCs belonging to field-networkd are symbolized; other modules and
 unsupported frames retain their original records. The output directory must not
 exist. Success produces report.json and the matching source snapshot.
 
@@ -38,7 +39,8 @@ A FileInfo for the new report.json. The report directory also retains the source
 
 .NOTES
 The tombstone and symbols archive are read-only inputs. Temporary extraction and
-report staging are cleaned on failure; a missing or mismatched Build ID fails before symbolization.
+report staging are cleaned on failure. A missing module Build ID or any explicit
+Build ID mismatch fails before symbolization.
 #>
 [CmdletBinding()]
 param(

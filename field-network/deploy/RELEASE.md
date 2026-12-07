@@ -51,7 +51,7 @@ IDE 缓存必须来自 `field-network/native`，使用 SDK NDK 28.2.13676358、`
 ./field-network/deploy/Resolve-NativeCrash.ps1 -Tombstone $tombstone -SymbolsArchive $symbolsZip -Sdk $sdk -OutputDirectory "$PWD/out/crash-report"
 ```
 
-输出目录必须不存在。成功后包含 `report.json` 以及保留的 `symbols/source/` 快照；报告给出目标帧的函数、源码行及可继续打开的本地快照路径。解析器先校验符号包 ELF 哈希和 manifest，再要求 tombstone 中每个目标模块帧的 Build ID 与符号包一致，随后才把模块相对 PC 传给 NDK `llvm-symbolizer`。缺失或不匹配的 Build ID 会失败，系统库及不支持的帧仅保留原始记录，不会冒充目标模块帧。
+输出目录必须不存在。成功后包含 `report.json` 以及保留的 `symbols/source/` 快照；报告给出目标帧的函数、源码行及可继续打开的本地快照路径。解析器先校验符号包 ELF 哈希和 manifest，再要求 tombstone 能提取到唯一且与符号包一致的目标模块 Build ID，随后才把模块相对 PC 传给 NDK `llvm-symbolizer`。目标帧显式携带的 Build ID 必须一致；未携带帧级 ID 时使用已经验证的模块身份。无法提取模块 Build ID 或存在显式不匹配会失败，系统库及不支持的帧仅保留原始记录，不会冒充目标模块帧。
 
 可用 `tests/NativeDiagnostics.Tests.ps1` 运行不依赖 Pester、真实 NDK 或设备的行为回归；测试使用临时 fake ELF 和工具，覆盖有效符号化、身份错误、输入变更、安全解压及成对发布失败路径。
 
