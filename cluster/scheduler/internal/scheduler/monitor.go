@@ -25,6 +25,11 @@ type monitorHandler struct {
 	modelIDs        []string
 }
 
+// monitorStatus reports scheduler process observation, never inference-backend health.
+// Alive means this status API responded. Ready means configuration loaded and the
+// HTTP service accepts requests. ObservedAt is a UTC wall-clock display value;
+// browsers use their own receipt time for freshness. RefreshIntervalMS comes from
+// static configuration and changes only after a restart.
 type monitorStatus struct {
 	InstanceID        string               `json:"instance_id"`
 	Alive             bool                 `json:"alive"`
@@ -34,6 +39,8 @@ type monitorStatus struct {
 	Configuration     monitorConfiguration `json:"configuration"`
 }
 
+// monitorConfiguration deliberately contains only public model IDs and their count;
+// backend URLs, backend model names, and local paths must not enter this snapshot.
 type monitorConfiguration struct {
 	ModelCount int      `json:"model_count"`
 	ModelIDs   []string `json:"model_ids"`

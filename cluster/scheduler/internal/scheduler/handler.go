@@ -1,4 +1,5 @@
-// Package scheduler exposes the supported OpenAI-compatible HTTP endpoint.
+// Package scheduler exposes the supported OpenAI-compatible inference endpoint
+// and the embedded single-instance monitor HTTP endpoints.
 package scheduler
 
 import (
