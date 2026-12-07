@@ -10,7 +10,9 @@ only the newly published first output when its hash is still unchanged. No devic
 installation or on-device acceptance is performed.
 
 .PARAMETER Version
-Release version string. RELEASE.md permits only a three-part value matching the reviewed release tag.
+Version value accepted by the command. Syntax permits A.B.C with an optional
+prerelease suffix; RELEASE.md release policy permits only the three-part form
+matching the reviewed tag. Parser acceptance alone does not authorize a release.
 
 .PARAMETER Sdk
 Android SDK root containing the required NDK, CMake, and Android build tools.
