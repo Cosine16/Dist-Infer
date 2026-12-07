@@ -57,13 +57,22 @@ struct Decision {
   Action wireless = Action::kNone;
 };
 
-/** @brief 保存计时与模式，根据采样推进恢复决策；不直接修改系统。 */
+/**
+ * @brief Computes recovery actions from observations without modifying the system.
+ * @details A not-ready sample produces no action and leaves every timer untouched.
+ *          Thresholds include the exact configured boundary. Mode changes reset only
+ *          the timestamps owned by that transition; callers use the same monotonic
+ *          time source for Step and RetryStarted.
+ */
 class Policy {
  public:
   Mode GetMode() const { return mode_; }
-  /** @brief 消费当前时间（秒）和采样，更新内部状态并返回动作建议。 */
+  /**
+   * @brief Advances policy state and returns at most the currently safe actions.
+   * @param now Elapsed monotonic seconds; all configured durations use the same unit.
+   */
   Decision Step(int64_t now, const Config& config, const Sample& sample);
-  /** @brief 记录 STA 重试已开始的时间。 */
+  /** @brief Enters STA retrying and starts its retry window at monotonic now seconds. */
   void RetryStarted(int64_t now);
   void RestoreHealthy() { mode_ = Mode::kHealthy; }
 

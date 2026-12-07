@@ -41,7 +41,11 @@ class StateStorage {
   virtual void RemoveFile(const std::string& path) = 0;
 };
 
-/** @brief 使用单调时钟，避免系统墙上时间调整影响超时。 */
+/**
+ * @brief Uses monotonic seconds so wall-clock adjustments cannot change recovery timeouts.
+ * @details The value has no epoch meaning and is only comparable with readings from
+ *          the same clock. Suspend semantics remain those of the platform clock.
+ */
 class MonotonicClock final : public Clock {
  public:
   int64_t SecondsNow() override;
