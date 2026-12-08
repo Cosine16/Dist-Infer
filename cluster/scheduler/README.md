@@ -43,7 +43,7 @@ Configuration is loaded and fully validated once at startup. Restart to change i
 | `execution_timeout` | No | `"120s"`; positive Go duration string |
 | `monitor.instance_id` | No | `"default"`; nonempty stable instance identity without surrounding whitespace |
 | `monitor.refresh_interval` | No | `"5s"`; positive Go duration string |
-| `backend.url` | Yes | Absolute `http` or `https` URL; no userinfo, query, or fragment |
+| `backend.url` | Yes | Absolute `http` or `https` URL with a nonempty host. Numeric ports must be 1–65535. An omitted port uses the scheme default. Userinfo, queries, and fragments are disallowed. |
 | `models` | Yes | At least one mapping; public `id` values must be unique |
 | `models[].id` | Yes | Nonempty cluster model ID without surrounding whitespace |
 | `models[].backend_model` | Yes | Nonblank backend model name; may be a local backend path |

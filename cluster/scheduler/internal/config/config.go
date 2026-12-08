@@ -172,11 +172,18 @@ func validateListenAddress(address string) error {
 
 func validateBackendURL(value string) error {
 	parsed, err := url.Parse(value)
-	if err != nil || parsed.Host == "" || parsed.Opaque != "" {
+	if err != nil || parsed.Opaque != "" || parsed.Hostname() == "" {
 		return errors.New("backend.url must be a valid absolute HTTP(S) URL")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return errors.New("backend.url scheme must be http or https")
+	}
+	// An omitted port uses the scheme default.
+	if port := parsed.Port(); port != "" {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 1 || number > 65535 {
+			return errors.New("backend.url port must be between 1 and 65535")
+		}
 	}
 	if parsed.User != nil {
 		return errors.New("backend.url must not contain user information")
