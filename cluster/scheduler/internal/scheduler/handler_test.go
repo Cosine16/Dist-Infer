@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,18 +27,34 @@ func testConfig(backendURL string) config.Config {
 		ListenAddress:       config.DefaultListenAddress,
 		MaxRequestBodyBytes: config.DefaultMaxRequestBodyBytes,
 		ExecutionTimeout:    config.Duration{Duration: time.Second},
+		HealthCheckInterval: config.Duration{Duration: time.Second},
+		HealthCheckTimeout:  config.Duration{Duration: time.Second},
 		Monitor: config.MonitorConfig{
 			InstanceID:      config.DefaultMonitorInstanceID,
 			RefreshInterval: config.Duration{Duration: config.DefaultMonitorRefreshInterval},
 		},
-		Backend: config.Backend{URL: backendURL},
-		Models:  []config.Model{{ID: publicModel, BackendModel: backendModel}},
+		Instances: []config.Instance{{ID: "default", URL: backendURL, HealthURL: backendURL + "/health"}},
+		Models: []config.Model{{ID: publicModel, Backends: []config.ModelBackend{
+			{InstanceID: "default", BackendModel: backendModel},
+		}}},
 	}
 }
 
 func newTestHandler(cfg config.Config, logs io.Writer) http.Handler {
-	return NewHandler(cfg, slog.New(slog.NewJSONHandler(logs, nil)))
+	handler, checker := newHealthHandler(cfg, logs)
+	// Programmatic regression fixtures arrange a successful health observation
+	// through a health-only fake transport, so existing HTTP assertions (such
+	// as backend call counts) observe chat dispatches only.
+	checker.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	checker.checkAll(context.Background())
+	return handler
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func performRequest(handler http.Handler, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))

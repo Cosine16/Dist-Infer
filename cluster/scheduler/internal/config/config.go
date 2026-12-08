@@ -1,4 +1,9 @@
 // Package config loads and validates the scheduler's static configuration.
+//
+// Load accepts either the legacy single-backend JSON form (backend.url plus
+// models[].backend_model) or the canonical form (backends[] plus
+// models[].backends[]) and normalizes both into one runtime shape: static
+// instances and per-model instance mappings. Mixing the two forms is an error.
 package config
 
 import (
@@ -10,6 +15,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +32,18 @@ const (
 	DefaultExecutionTimeout       = 2 * time.Minute
 	DefaultMonitorInstanceID      = "default"
 	DefaultMonitorRefreshInterval = 5 * time.Second
+)
+
+const (
+	// DefaultBackendInstanceID is the static instance identity that the legacy
+	// backend.url form normalizes to.
+	DefaultBackendInstanceID = "default"
+	// DefaultHealthPath is the health endpoint used when a backend does not
+	// configure health_path, in either the legacy or the canonical form.
+	DefaultHealthPath = "/health"
+
+	DefaultHealthCheckInterval = time.Second
+	DefaultHealthCheckTimeout  = time.Second
 )
 
 // Duration is a JSON string containing a Go duration, such as "120s".
@@ -46,15 +64,30 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Backend identifies one already-running OpenAI-compatible HTTP endpoint.
-type Backend struct {
-	URL string `json:"url"`
+// Instance is one static inference backend. URL is the chat-completions
+// endpoint; HealthURL is the health endpoint on the same origin, derived from
+// the configured health_path during Load. Neither value may carry userinfo, a
+// query, or a fragment.
+type Instance struct {
+	ID        string
+	URL       string
+	HealthURL string
 }
 
-// Model maps a public cluster model ID to the model name expected by the backend.
+// Model maps a public cluster model ID to its backend instances. Backends is
+// the configured selection order: the scheduler dispatches to the first
+// healthy instance in this list.
 type Model struct {
-	ID           string `json:"id"`
-	BackendModel string `json:"backend_model"`
+	ID       string
+	Backends []ModelBackend
+}
+
+// ModelBackend maps one public model to the model name expected by one
+// instance. BackendModel may be a local backend path and must never cross the
+// scheduler boundary back to clients, logs, or monitor snapshots.
+type ModelBackend struct {
+	InstanceID   string
+	BackendModel string
 }
 
 // MonitorConfig controls the single-instance browser monitor.
@@ -64,16 +97,58 @@ type MonitorConfig struct {
 }
 
 // Config is complete after Load returns; changes require a process restart.
+// Instances and Models are the single normalized source of the instance/model
+// mapping, whether the file used the legacy or the canonical form.
 type Config struct {
-	ListenAddress       string        `json:"listen_address"`
-	MaxRequestBodyBytes int64         `json:"max_request_body_bytes"`
-	ExecutionTimeout    Duration      `json:"execution_timeout"`
-	Monitor             MonitorConfig `json:"monitor"`
-	Backend             Backend       `json:"backend"`
-	Models              []Model       `json:"models"`
+	ListenAddress       string
+	MaxRequestBodyBytes int64
+	ExecutionTimeout    Duration
+	HealthCheckInterval Duration
+	HealthCheckTimeout  Duration
+	Monitor             MonitorConfig
+	Instances           []Instance
+	Models              []Model
 }
 
-// Load reads one JSON object, rejects unknown fields, and validates every value.
+// Raw JSON shapes. backend/backends and backend_model/backends stay raw so
+// normalization can reject explicitly mixed forms even when one side is null
+// or empty: presence of the key, not its value, decides the form.
+type fileConfig struct {
+	ListenAddress       string          `json:"listen_address"`
+	MaxRequestBodyBytes int64           `json:"max_request_body_bytes"`
+	ExecutionTimeout    Duration        `json:"execution_timeout"`
+	HealthCheckInterval Duration        `json:"health_check_interval"`
+	HealthCheckTimeout  Duration        `json:"health_check_timeout"`
+	Monitor             MonitorConfig   `json:"monitor"`
+	Backend             json.RawMessage `json:"backend"`
+	Backends            json.RawMessage `json:"backends"`
+	Models              []fileModel     `json:"models"`
+}
+
+type fileModel struct {
+	ID           string          `json:"id"`
+	BackendModel json.RawMessage `json:"backend_model"`
+	Backends     json.RawMessage `json:"backends"`
+}
+
+type fileBackend struct {
+	URL        string          `json:"url"`
+	HealthPath json.RawMessage `json:"health_path"`
+}
+
+type fileInstance struct {
+	ID         string          `json:"id"`
+	URL        string          `json:"url"`
+	HealthPath json.RawMessage `json:"health_path"`
+}
+
+type fileModelBackend struct {
+	InstanceID   string `json:"instance_id"`
+	BackendModel string `json:"backend_model"`
+}
+
+// Load reads one JSON object, rejects unknown fields, normalizes the legacy
+// and canonical backend forms, and validates every value.
 func Load(path string) (Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -89,10 +164,12 @@ func Load(path string) (Config, error) {
 		return Config{}, errors.New("configuration exceeds 1 MiB")
 	}
 
-	cfg := Config{
+	raw := fileConfig{
 		ListenAddress:       DefaultListenAddress,
 		MaxRequestBodyBytes: DefaultMaxRequestBodyBytes,
 		ExecutionTimeout:    Duration{Duration: DefaultExecutionTimeout},
+		HealthCheckInterval: Duration{Duration: DefaultHealthCheckInterval},
+		HealthCheckTimeout:  Duration{Duration: DefaultHealthCheckTimeout},
 		Monitor: MonitorConfig{
 			InstanceID:      DefaultMonitorInstanceID,
 			RefreshInterval: Duration{Duration: DefaultMonitorRefreshInterval},
@@ -100,11 +177,16 @@ func Load(path string) (Config, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := decoder.Decode(&raw); err != nil {
 		return Config{}, fmt.Errorf("decode configuration: %w", err)
 	}
 	if err := requireEOF(decoder); err != nil {
 		return Config{}, err
+	}
+
+	cfg, err := normalize(raw)
+	if err != nil {
+		return Config{}, fmt.Errorf("validate configuration: %w", err)
 	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, fmt.Errorf("validate configuration: %w", err)
@@ -120,6 +202,159 @@ func requireEOF(decoder *json.Decoder) error {
 	return nil
 }
 
+// decodeStrict decodes one raw JSON value with unknown-field rejection.
+func decodeStrict(raw json.RawMessage, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(target)
+}
+
+// normalize builds the single runtime instance/model mapping from whichever
+// backend form the file used.
+func normalize(raw fileConfig) (Config, error) {
+	cfg := Config{
+		ListenAddress:       raw.ListenAddress,
+		MaxRequestBodyBytes: raw.MaxRequestBodyBytes,
+		ExecutionTimeout:    raw.ExecutionTimeout,
+		HealthCheckInterval: raw.HealthCheckInterval,
+		HealthCheckTimeout:  raw.HealthCheckTimeout,
+		Monitor:             raw.Monitor,
+	}
+
+	legacy := raw.Backend != nil
+	canonical := raw.Backends != nil
+	switch {
+	case legacy && canonical:
+		return Config{}, errors.New("backend and backends must not be combined; use exactly one form")
+	case !legacy && !canonical:
+		return Config{}, errors.New("one of backend or backends is required")
+	}
+	if len(raw.Models) == 0 {
+		return Config{}, errors.New("models must contain at least one model")
+	}
+
+	if legacy {
+		var backend fileBackend
+		if err := decodeStrict(raw.Backend, &backend); err != nil {
+			return Config{}, fmt.Errorf("decode backend: %w", err)
+		}
+		instances, err := normalizeInstances([]fileInstance{{ID: DefaultBackendInstanceID, URL: backend.URL, HealthPath: backend.HealthPath}})
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.Instances = instances
+		for _, model := range raw.Models {
+			if model.Backends != nil {
+				return Config{}, fmt.Errorf("model %q must not use backends together with the legacy backend form", model.ID)
+			}
+			var backendModel string
+			if model.BackendModel != nil {
+				if err := decodeStrict(model.BackendModel, &backendModel); err != nil {
+					return Config{}, fmt.Errorf("decode backend_model for model %q: %w", model.ID, err)
+				}
+			}
+			cfg.Models = append(cfg.Models, Model{
+				ID:       model.ID,
+				Backends: []ModelBackend{{InstanceID: DefaultBackendInstanceID, BackendModel: backendModel}},
+			})
+		}
+		return cfg, nil
+	}
+
+	var fileInstances []fileInstance
+	if err := decodeStrict(raw.Backends, &fileInstances); err != nil {
+		return Config{}, fmt.Errorf("decode backends: %w", err)
+	}
+	if len(fileInstances) == 0 {
+		return Config{}, errors.New("backends must contain at least one instance")
+	}
+	instances, err := normalizeInstances(fileInstances)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Instances = instances
+	for _, model := range raw.Models {
+		if model.BackendModel != nil {
+			return Config{}, fmt.Errorf("model %q must not use backend_model together with the canonical backends form", model.ID)
+		}
+		if model.Backends == nil {
+			return Config{}, fmt.Errorf("model %q must map to at least one backend instance", model.ID)
+		}
+		var mappings []fileModelBackend
+		if err := decodeStrict(model.Backends, &mappings); err != nil {
+			return Config{}, fmt.Errorf("decode backends for model %q: %w", model.ID, err)
+		}
+		normalized := Model{ID: model.ID}
+		for _, mapping := range mappings {
+			normalized.Backends = append(normalized.Backends, ModelBackend{
+				InstanceID:   mapping.InstanceID,
+				BackendModel: mapping.BackendModel,
+			})
+		}
+		cfg.Models = append(cfg.Models, normalized)
+	}
+	return cfg, nil
+}
+
+// normalizeInstances validates the file backend entries and builds the
+// runtime instances in one pass, deriving each same-origin health URL at
+// construction so the runtime never reconstructs endpoints.
+func normalizeInstances(fileInstances []fileInstance) ([]Instance, error) {
+	instances := make([]Instance, 0, len(fileInstances))
+	seen := make(map[string]struct{}, len(fileInstances))
+	for _, entry := range fileInstances {
+		if !validInstanceID(entry.ID) {
+			return nil, errors.New("backend instance id must use only ASCII letters, digits, dots, underscores, and hyphens, with at least one letter or digit")
+		}
+		if _, exists := seen[entry.ID]; exists {
+			return nil, fmt.Errorf("duplicate backend instance id %q", entry.ID)
+		}
+		seen[entry.ID] = struct{}{}
+		if err := validateBackendURL(fmt.Sprintf("backend instance %q url", entry.ID), entry.URL); err != nil {
+			return nil, err
+		}
+		healthPath, err := decodeHealthPath(entry.HealthPath)
+		if err != nil {
+			return nil, fmt.Errorf("backend instance %q: %w", entry.ID, err)
+		}
+		healthURL, err := resolveHealthURL(entry.URL, healthPath)
+		if err != nil {
+			return nil, fmt.Errorf("backend instance %q: %w", entry.ID, err)
+		}
+		instances = append(instances, Instance{ID: entry.ID, URL: entry.URL, HealthURL: healthURL})
+	}
+	return instances, nil
+}
+
+// validInstanceID reports whether id is a public safe label. Instance IDs
+// appear in monitor status and request logs, so they must be plain ASCII
+// labels that can never spell an endpoint, a path, or a control sequence.
+func validInstanceID(id string) bool {
+	return backendInstanceIDPattern.MatchString(id) && backendInstanceIDAlnumPattern.MatchString(id)
+}
+
+var (
+	backendInstanceIDPattern      = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	backendInstanceIDAlnumPattern = regexp.MustCompile(`[A-Za-z0-9]`)
+)
+
+// decodeHealthPath resolves the optional health_path of one backend entry.
+// An absent key selects DefaultHealthPath; an explicit null is rejected
+// rather than silently defaulted, matching every other optional field.
+func decodeHealthPath(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return DefaultHealthPath, nil
+	}
+	var configured *string
+	if err := decodeStrict(raw, &configured); err != nil {
+		return "", errors.New("health_path must be a string")
+	}
+	if configured == nil {
+		return "", errors.New("health_path must be a string, not null")
+	}
+	return *configured, nil
+}
+
 func (c Config) validate() error {
 	if err := validateListenAddress(c.ListenAddress); err != nil {
 		return err
@@ -130,17 +365,28 @@ func (c Config) validate() error {
 	if c.ExecutionTimeout.Duration <= 0 {
 		return errors.New("execution_timeout must be positive")
 	}
+	if c.HealthCheckInterval.Duration <= 0 {
+		return errors.New("health_check_interval must be positive")
+	}
+	if c.HealthCheckTimeout.Duration <= 0 {
+		return errors.New("health_check_timeout must be positive")
+	}
 	if c.Monitor.InstanceID == "" || strings.TrimSpace(c.Monitor.InstanceID) != c.Monitor.InstanceID {
 		return errors.New("monitor.instance_id must be non-empty and have no surrounding whitespace")
 	}
 	if c.Monitor.RefreshInterval.Duration <= 0 {
 		return errors.New("monitor.refresh_interval must be positive")
 	}
-	if err := validateBackendURL(c.Backend.URL); err != nil {
-		return err
-	}
+	return c.validateModels()
+}
+
+func (c Config) validateModels() error {
 	if len(c.Models) == 0 {
 		return errors.New("models must contain at least one model")
+	}
+	instances := make(map[string]struct{}, len(c.Instances))
+	for _, instance := range c.Instances {
+		instances[instance.ID] = struct{}{}
 	}
 	seen := make(map[string]struct{}, len(c.Models))
 	for _, model := range c.Models {
@@ -151,8 +397,23 @@ func (c Config) validate() error {
 			return fmt.Errorf("duplicate model id %q", model.ID)
 		}
 		seen[model.ID] = struct{}{}
-		if strings.TrimSpace(model.BackendModel) == "" {
-			return fmt.Errorf("backend_model for model %q must be non-empty", model.ID)
+		if len(model.Backends) == 0 {
+			return fmt.Errorf("model %q must map to at least one backend instance", model.ID)
+		}
+		mapped := make(map[string]struct{}, len(model.Backends))
+		for _, mapping := range model.Backends {
+			if _, exists := instances[mapping.InstanceID]; !exists {
+				// The reference is arbitrary user input, not a configured safe
+				// label, so the error must not present it as an instance ID.
+				return fmt.Errorf("model %q references an unknown backend instance", model.ID)
+			}
+			if _, exists := mapped[mapping.InstanceID]; exists {
+				return fmt.Errorf("model %q maps backend instance %q more than once", model.ID, mapping.InstanceID)
+			}
+			mapped[mapping.InstanceID] = struct{}{}
+			if strings.TrimSpace(mapping.BackendModel) == "" {
+				return fmt.Errorf("backend_model for model %q must be non-empty", model.ID)
+			}
 		}
 	}
 	return nil
@@ -170,26 +431,60 @@ func validateListenAddress(address string) error {
 	return nil
 }
 
-func validateBackendURL(value string) error {
+func validateBackendURL(name, value string) error {
+	// Reject raw query/fragment markers even when empty: an endpoint is an
+	// origin plus path, and "?"/"#" always start a query or fragment.
+	if strings.ContainsAny(value, "?#") {
+		return fmt.Errorf("%s must not contain a query or fragment", name)
+	}
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Opaque != "" || parsed.Hostname() == "" {
-		return errors.New("backend.url must be a valid absolute HTTP(S) URL")
+		return fmt.Errorf("%s must be a valid absolute HTTP(S) URL", name)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return errors.New("backend.url scheme must be http or https")
+		return fmt.Errorf("%s scheme must be http or https", name)
 	}
 	// An omitted port uses the scheme default.
 	if port := parsed.Port(); port != "" {
 		number, err := strconv.Atoi(port)
 		if err != nil || number < 1 || number > 65535 {
-			return errors.New("backend.url port must be between 1 and 65535")
+			return fmt.Errorf("%s port must be between 1 and 65535", name)
 		}
 	}
 	if parsed.User != nil {
-		return errors.New("backend.url must not contain user information")
-	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("backend.url must not contain a query or fragment")
+		return fmt.Errorf("%s must not contain user information", name)
 	}
 	return nil
+}
+
+// resolveHealthURL joins a validated root-relative health path with the
+// instance origin. The path is parsed as a URI path so percent-encoded
+// segments keep their RawPath and reach the wire exactly once. Building the
+// URL from the validated scheme and host makes the same-origin rule
+// structural: the path can never introduce another origin, a query, or a
+// fragment. Error messages stay static so rejected values are never echoed.
+func resolveHealthURL(rawURL, healthPath string) (string, error) {
+	if !strings.HasPrefix(healthPath, "/") || strings.HasPrefix(healthPath, "//") {
+		return "", errors.New("health_path must be a root-relative path with a single leading /")
+	}
+	// Reject raw query/fragment markers even when empty, and backslashes in
+	// raw form: neither can appear in a safe root-relative path.
+	if strings.ContainsAny(healthPath, "?#") {
+		return "", errors.New("health_path must not contain a query or fragment")
+	}
+	if strings.Contains(healthPath, `\`) {
+		return "", errors.New("health_path must not contain a backslash")
+	}
+	parsed, err := url.Parse(healthPath)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" {
+		return "", errors.New("health_path must be a valid root-relative URI path")
+	}
+	if strings.Contains(parsed.Path, `\`) {
+		return "", errors.New("health_path must not contain a backslash")
+	}
+	base, err := url.Parse(rawURL)
+	if err != nil {
+		return "", errors.New("url must be a valid absolute HTTP(S) URL")
+	}
+	return (&url.URL{Scheme: base.Scheme, Host: base.Host, Path: parsed.Path, RawPath: parsed.RawPath}).String(), nil
 }

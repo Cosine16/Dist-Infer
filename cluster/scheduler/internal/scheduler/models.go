@@ -2,20 +2,21 @@ package scheduler
 
 import "github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
 
-// modelResolver resolves public cluster model IDs using static configuration.
+// modelResolver resolves public cluster model IDs to their configured backend
+// mappings in selection order, using static configuration.
 type modelResolver struct {
-	backendModels map[string]string
+	mappings map[string][]config.ModelBackend
 }
 
 func newModelResolver(models []config.Model) modelResolver {
-	backendModels := make(map[string]string, len(models))
+	mappings := make(map[string][]config.ModelBackend, len(models))
 	for _, model := range models {
-		backendModels[model.ID] = model.BackendModel
+		mappings[model.ID] = model.Backends
 	}
-	return modelResolver{backendModels: backendModels}
+	return modelResolver{mappings: mappings}
 }
 
-func (r modelResolver) resolve(publicModel string) (string, bool) {
-	backendModel, exists := r.backendModels[publicModel]
-	return backendModel, exists
+func (r modelResolver) resolve(publicModel string) ([]config.ModelBackend, bool) {
+	mappings, exists := r.mappings[publicModel]
+	return mappings, exists
 }

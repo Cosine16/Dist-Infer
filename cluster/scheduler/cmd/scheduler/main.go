@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
@@ -33,16 +35,31 @@ func main() {
 		logger.Error("configuration loading failed", "error", err)
 		os.Exit(1)
 	}
+
+	// Health probing runs only under this main-owned cancellable lifecycle;
+	// when the server stops, polling is canceled and awaited before exit.
+	checker := scheduler.NewHealthChecker(cfg)
+	healthCtx, stopHealth := context.WithCancel(context.Background())
+	var healthWG sync.WaitGroup
+	healthWG.Add(1)
+	go func() {
+		defer healthWG.Done()
+		checker.Run(healthCtx)
+	}()
+
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
-		Handler:           scheduler.NewHandler(cfg, logger),
+		Handler:           scheduler.NewHandler(cfg, checker, logger),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      cfg.ExecutionTimeout.Duration + writeTimeoutSlack,
 		IdleTimeout:       idleTimeout,
 	}
 	logger.Info("scheduler starting", "listen_address", cfg.ListenAddress, "model_count", len(cfg.Models))
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err = server.ListenAndServe()
+	stopHealth()
+	healthWG.Wait()
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("scheduler stopped", "error", err)
 		os.Exit(1)
 	}

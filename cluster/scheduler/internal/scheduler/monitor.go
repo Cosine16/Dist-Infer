@@ -23,20 +23,31 @@ type monitorHandler struct {
 	instanceID      string
 	refreshInterval time.Duration
 	modelIDs        []string
+	health          *HealthChecker
 }
 
-// monitorStatus reports scheduler process observation, never inference-backend health.
-// Alive means this status API responded. Ready means configuration loaded and the
-// HTTP service accepts requests. ObservedAt is a UTC wall-clock display value;
-// browsers use their own receipt time for freshness. RefreshIntervalMS comes from
-// static configuration and changes only after a restart.
+// monitorStatus reports scheduler process observation plus sparse per-instance
+// backend availability. Alive means this status API responded. Ready means
+// configuration loaded and the HTTP service accepts requests; neither asserts
+// inference-backend health. ObservedAt is a UTC wall-clock display value;
+// browsers use their own receipt time for freshness. RefreshIntervalMS comes
+// from static configuration and changes only after a restart.
 type monitorStatus struct {
-	InstanceID        string               `json:"instance_id"`
-	Alive             bool                 `json:"alive"`
-	Ready             bool                 `json:"ready"`
-	ObservedAt        time.Time            `json:"observed_at"`
-	RefreshIntervalMS int64                `json:"refresh_interval_ms"`
-	Configuration     monitorConfiguration `json:"configuration"`
+	InstanceID        string                   `json:"instance_id"`
+	Alive             bool                     `json:"alive"`
+	Ready             bool                     `json:"ready"`
+	ObservedAt        time.Time                `json:"observed_at"`
+	RefreshIntervalMS int64                    `json:"refresh_interval_ms"`
+	Configuration     monitorConfiguration     `json:"configuration"`
+	BackendInstances  []monitorBackendInstance `json:"backend_instances"`
+}
+
+// monitorBackendInstance is the sparse public view of one configured
+// inference instance: its safe label and current health-gate availability.
+// Endpoint URLs and health paths must never enter this snapshot.
+type monitorBackendInstance struct {
+	InstanceID string `json:"instance_id"`
+	Available  bool   `json:"available"`
 }
 
 // monitorConfiguration deliberately contains only public model IDs and their count;
@@ -46,7 +57,7 @@ type monitorConfiguration struct {
 	ModelIDs   []string `json:"model_ids"`
 }
 
-func newMonitorHandler(cfg config.Config) monitorHandler {
+func newMonitorHandler(cfg config.Config, health *HealthChecker) monitorHandler {
 	modelIDs := make([]string, 0, len(cfg.Models))
 	for _, model := range cfg.Models {
 		modelIDs = append(modelIDs, model.ID)
@@ -56,6 +67,7 @@ func newMonitorHandler(cfg config.Config) monitorHandler {
 		instanceID:      cfg.Monitor.InstanceID,
 		refreshInterval: cfg.Monitor.RefreshInterval.Duration,
 		modelIDs:        modelIDs,
+		health:          health,
 	}
 }
 
@@ -96,6 +108,15 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 	if !allowMonitorRead(w, r) {
 		return
 	}
+	// Instances report in configured order; availability is read live so the
+	// snapshot reflects the health gate at observation time.
+	instances := make([]monitorBackendInstance, 0, len(h.health.instances))
+	for _, instance := range h.health.instances {
+		instances = append(instances, monitorBackendInstance{
+			InstanceID: instance.id,
+			Available:  h.health.available(instance.id),
+		})
+	}
 	writeJSON(w, http.StatusOK, monitorStatus{
 		InstanceID:        h.instanceID,
 		Alive:             true,
@@ -106,5 +127,6 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 			ModelCount: len(h.modelIDs),
 			ModelIDs:   h.modelIDs,
 		},
+		BackendInstances: instances,
 	})
 }

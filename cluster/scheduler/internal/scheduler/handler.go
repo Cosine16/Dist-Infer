@@ -14,28 +14,36 @@ import (
 )
 
 type handler struct {
-	models   modelResolver
-	executor *inferenceExecutor
-	monitor  monitorHandler
-	maxBody  int64
-	logger   *slog.Logger
-	nextID   atomic.Uint64
+	models    modelResolver
+	instances map[string]config.Instance
+	health    *HealthChecker
+	executor  *inferenceExecutor
+	monitor   monitorHandler
+	maxBody   int64
+	logger    *slog.Logger
+	nextID    atomic.Uint64
 }
 
-// NewHandler builds a handler for exactly one static backend. Configuration is
-// expected to have passed config.Load validation.
-func NewHandler(cfg config.Config, logger *slog.Logger) http.Handler {
+// NewHandler builds a handler over the validated static instances. Configuration
+// is expected to have passed config.Load validation, and health must come from
+// NewHealthChecker with the same configuration; probing starts only when the
+// caller runs the checker, never as a side effect of this constructor.
+func NewHandler(cfg config.Config, health *HealthChecker, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	models := newModelResolver(cfg.Models)
-	executor := newInferenceExecutor(cfg.Backend.URL, cfg.ExecutionTimeout.Duration)
+	instances := make(map[string]config.Instance, len(cfg.Instances))
+	for _, instance := range cfg.Instances {
+		instances[instance.ID] = instance
+	}
 	return &handler{
-		models:   models,
-		executor: executor,
-		monitor:  newMonitorHandler(cfg),
-		maxBody:  cfg.MaxRequestBodyBytes,
-		logger:   logger,
+		models:    newModelResolver(cfg.Models),
+		instances: instances,
+		health:    health,
+		executor:  newInferenceExecutor(cfg.ExecutionTimeout.Duration, health),
+		monitor:   newMonitorHandler(cfg, health),
+		maxBody:   cfg.MaxRequestBodyBytes,
+		logger:    logger,
 	}
 }
 
@@ -48,6 +56,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writer.Header().Set("X-Request-ID", requestID)
 
 	model := ""
+	backendInstance := ""
 	// dispatched records entry into one backend execution attempt. It does not
 	// prove that the backend received, completed, or successfully applied it.
 	dispatched := false
@@ -62,7 +71,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if dispatched {
 			attributes = append(attributes,
-				"backend_instance", "default",
+				"backend_instance", backendInstance,
 				"execution_ms", execution.Milliseconds(),
 			)
 		}
@@ -108,21 +117,38 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	model = request.Model
-	backendModel, exists := h.models.resolve(model)
+	mappings, exists := h.models.resolve(model)
 	if !exists {
 		writeError(writer, http.StatusNotFound, "model_not_found", "cluster model is not configured")
 		return
 	}
 
+	instance, backendModel, available := h.selectBackend(mappings)
+	if !available {
+		writeError(writer, http.StatusServiceUnavailable, "backend_unavailable", "no healthy inference backend is available for the cluster model")
+		return
+	}
+	backendInstance = instance.ID
 	dispatched = true
 	executionStarted := time.Now()
-	completion, failed := h.executor.execute(r.Context(), requestID, model, request.forBackend(backendModel))
+	completion, failed := h.executor.execute(r.Context(), requestID, model, instance, request.forBackend(backendModel))
 	execution = time.Since(executionStarted)
 	if failed != nil {
 		writeError(writer, failed.status, failed.kind, failed.message)
 		return
 	}
 	writeJSON(writer, http.StatusOK, completion)
+}
+
+// selectBackend picks the first configured mapping whose instance is currently
+// healthy. Selection order is the model's configured backends order.
+func (h *handler) selectBackend(mappings []config.ModelBackend) (config.Instance, string, bool) {
+	for _, mapping := range mappings {
+		if h.health.available(mapping.InstanceID) {
+			return h.instances[mapping.InstanceID], mapping.BackendModel, true
+		}
+	}
+	return config.Instance{}, "", false
 }
 
 type statusWriter struct {
