@@ -4,45 +4,35 @@ import (
 	"context"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
 )
 
-// HealthChecker owns one availability record per configured instance, shared
-// by every model that maps to that instance. Instances start unavailable;
-// availability changes only through health probes and execution demotion.
+// HealthChecker owns the network side of health probing: one bounded GET per
+// instance per round. Availability records live in the DispatchState bound by
+// NewDispatchState; the checker only reads probe start versions and reports
+// outcomes, so health updates, demotion, and queue dispatch stay atomic under
+// the dispatch lock. Instances start unavailable; availability changes only
+// through health probes and execution demotion.
 //
 // Probing runs only under the lifecycle given to Run: the caller owns the
 // context, cancels it, and waits for Run to return. NewHandler never starts
 // probing by itself.
 type HealthChecker struct {
-	interval  time.Duration
-	timeout   time.Duration
-	client    *http.Client
-	instances []*healthInstance
-	byID      map[string]*healthInstance
+	interval time.Duration
+	timeout  time.Duration
+	client   *http.Client
+	state    *DispatchState
 }
 
-type healthInstance struct {
-	id        string
-	healthURL string
-	// probing enforces at most one in-flight check per instance.
-	probing atomic.Bool
-	mu      sync.Mutex
-	// available gates dispatch; version counts demotions so that a probe
-	// started before an execution failure cannot mark the instance healthy
-	// after it (a stale success never overwrites a newer failure).
-	available bool
-	version   uint64
-}
-
-// NewHealthChecker builds the per-instance health state for a validated
-// configuration. The checker does not probe until Run is called.
+// NewHealthChecker builds the probing side of health management for a
+// validated configuration. The checker does not probe until Run is called,
+// and it updates no availability until NewDispatchState binds it to the
+// shared dispatch state.
 func NewHealthChecker(cfg config.Config) *HealthChecker {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	checker := &HealthChecker{
+	return &HealthChecker{
 		interval: cfg.HealthCheckInterval.Duration,
 		timeout:  cfg.HealthCheckTimeout.Duration,
 		client: &http.Client{
@@ -51,14 +41,13 @@ func NewHealthChecker(cfg config.Config) *HealthChecker {
 				return http.ErrUseLastResponse
 			},
 		},
-		byID: make(map[string]*healthInstance, len(cfg.Instances)),
 	}
-	for _, instance := range cfg.Instances {
-		record := &healthInstance{id: instance.ID, healthURL: instance.HealthURL}
-		checker.instances = append(checker.instances, record)
-		checker.byID[instance.ID] = record
-	}
-	return checker
+}
+
+// bind attaches the dispatch state that owns availability records. It is
+// called once by NewDispatchState before either side is used.
+func (c *HealthChecker) bind(state *DispatchState) {
+	c.state = state
 }
 
 // Run probes every instance immediately and then periodically, one sequential
@@ -66,7 +55,7 @@ func NewHealthChecker(cfg config.Config) *HealthChecker {
 // until ctx is canceled and all probe loops have exited.
 func (c *HealthChecker) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	for _, instance := range c.instances {
+	for _, instance := range c.state.instances {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -76,7 +65,7 @@ func (c *HealthChecker) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-func (c *HealthChecker) loop(ctx context.Context, instance *healthInstance) {
+func (c *HealthChecker) loop(ctx context.Context, instance *instanceState) {
 	c.probe(ctx, instance)
 	ticker := time.NewTicker(c.interval)
 	defer ticker.Stop()
@@ -90,37 +79,24 @@ func (c *HealthChecker) loop(ctx context.Context, instance *healthInstance) {
 	}
 }
 
-func (c *HealthChecker) probe(ctx context.Context, instance *healthInstance) {
+func (c *HealthChecker) probe(ctx context.Context, instance *instanceState) {
 	if ctx.Err() != nil {
 		return // polling lifecycle already canceled: leave availability untouched
 	}
-	if !instance.probing.CompareAndSwap(false, true) {
+	started, ok := c.state.beginProbe(instance)
+	if !ok {
 		return
 	}
-	defer instance.probing.Store(false)
-
-	instance.mu.Lock()
-	started := instance.version
-	instance.mu.Unlock()
 
 	healthy := c.check(ctx, instance.healthURL)
 	if ctx.Err() != nil {
 		// The polling lifecycle was canceled mid-probe; shutdown must not
 		// demote instances. A per-probe timeout leaves the parent ctx alive,
 		// so that failure is still reported below as unavailable.
+		c.state.abortProbe(instance)
 		return
 	}
-
-	instance.mu.Lock()
-	defer instance.mu.Unlock()
-	if healthy {
-		if instance.version == started {
-			instance.available = true
-		}
-		return
-	}
-	instance.available = false
-	instance.version++
+	c.state.completeProbe(instance, started, healthy)
 }
 
 // check performs one bounded GET and treats only a 2xx status as healthy.
@@ -141,29 +117,4 @@ func (c *HealthChecker) check(ctx context.Context, healthURL string) bool {
 	}
 	defer response.Body.Close()
 	return response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices
-}
-
-// suspend demotes an instance after an execution connection failure or an
-// executor timeout. Dispatch to it stays suspended until a health check that
-// started after the failure succeeds; the version bump makes any older
-// in-flight probe stale.
-func (c *HealthChecker) suspend(instanceID string) {
-	instance := c.byID[instanceID]
-	if instance == nil {
-		return
-	}
-	instance.mu.Lock()
-	defer instance.mu.Unlock()
-	instance.available = false
-	instance.version++
-}
-
-func (c *HealthChecker) available(instanceID string) bool {
-	instance := c.byID[instanceID]
-	if instance == nil {
-		return false
-	}
-	instance.mu.Lock()
-	defer instance.mu.Unlock()
-	return instance.available
 }

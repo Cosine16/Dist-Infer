@@ -14,36 +14,34 @@ import (
 )
 
 type handler struct {
-	models    modelResolver
-	instances map[string]config.Instance
-	health    *HealthChecker
-	executor  *inferenceExecutor
-	monitor   monitorHandler
-	maxBody   int64
-	logger    *slog.Logger
-	nextID    atomic.Uint64
+	models   modelResolver
+	state    *DispatchState
+	executor *inferenceExecutor
+	monitor  monitorHandler
+	maxBody  int64
+	logger   *slog.Logger
+	nextID   atomic.Uint64
 }
 
-// NewHandler builds a handler over the validated static instances. Configuration
-// is expected to have passed config.Load validation, and health must come from
-// NewHealthChecker with the same configuration; probing starts only when the
-// caller runs the checker, never as a side effect of this constructor.
-func NewHandler(cfg config.Config, health *HealthChecker, logger *slog.Logger) http.Handler {
+// NewHandler builds a handler over the validated static configuration and the
+// dispatch state that owns instance health, capacity, and queues. Configuration
+// is expected to have passed config.Load validation, and state must come from
+// NewDispatchState with the same configuration and health checker; probing
+// starts only when the caller runs the checker, never as a side effect of this
+// constructor. Every request answers to its own incoming request context; the
+// process binds the application context through http.Server.BaseContext, so no
+// per-request bookkeeping is needed here.
+func NewHandler(cfg config.Config, state *DispatchState, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	instances := make(map[string]config.Instance, len(cfg.Instances))
-	for _, instance := range cfg.Instances {
-		instances[instance.ID] = instance
-	}
 	return &handler{
-		models:    newModelResolver(cfg.Models),
-		instances: instances,
-		health:    health,
-		executor:  newInferenceExecutor(cfg.ExecutionTimeout.Duration, health),
-		monitor:   newMonitorHandler(cfg, health),
-		maxBody:   cfg.MaxRequestBodyBytes,
-		logger:    logger,
+		models:   newModelResolver(cfg.Models),
+		state:    state,
+		executor: newInferenceExecutor(cfg.ExecutionTimeout.Duration),
+		monitor:  newMonitorHandler(cfg, state),
+		maxBody:  cfg.MaxRequestBodyBytes,
+		logger:   logger,
 	}
 }
 
@@ -60,13 +58,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// dispatched records entry into one backend execution attempt. It does not
 	// prove that the backend received, completed, or successfully applied it.
 	dispatched := false
-	var execution time.Duration
+	var queueWait, execution time.Duration
 	defer func() {
 		attributes := []any{
 			"request_id", requestID,
 			"model", model,
 			"dispatched", dispatched,
 			"status", writer.statusCode(),
+			"queue_ms", queueWait.Milliseconds(),
 			"duration_ms", time.Since(started).Milliseconds(),
 		}
 		if dispatched {
@@ -117,38 +116,46 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	model = request.Model
-	mappings, exists := h.models.resolve(model)
+	_, exists := h.models.resolve(model)
 	if !exists {
 		writeError(writer, http.StatusNotFound, "model_not_found", "cluster model is not configured")
 		return
 	}
 
-	instance, backendModel, available := h.selectBackend(mappings)
-	if !available {
-		writeError(writer, http.StatusServiceUnavailable, "backend_unavailable", "no healthy inference backend is available for the cluster model")
+	reserved, waited, denied := h.state.acquire(r.Context(), model)
+	queueWait = waited
+	if denied != nil {
+		writeError(writer, denied.status, denied.kind, denied.message)
 		return
 	}
-	backendInstance = instance.ID
+	// The reservation is released after the cancellation check and after
+	// execution — never after the client response write: a slow or blocked
+	// client must not hold an execution slot the backend already finished
+	// with. Release and demotion are atomic under the dispatch lock.
+	if r.Context().Err() != nil {
+		// The caller canceled after assignment but before execution: release
+		// the slot without marking dispatch and without making a backend POST.
+		h.state.release(reserved, false)
+		writeError(writer, http.StatusBadGateway, "backend_unavailable", "the request was canceled while waiting for inference capacity")
+		return
+	}
+	backendInstance = reserved.instance.id
 	dispatched = true
+
 	executionStarted := time.Now()
-	completion, failed := h.executor.execute(r.Context(), requestID, model, instance, request.forBackend(backendModel))
+	// The backend call answers to the request context: client cancellation and
+	// the process-level BaseContext cancellation (hard shutdown) both propagate.
+	completion, failed, executorDemote := h.executor.execute(r.Context(), requestID, model, config.Instance{
+		ID:  reserved.instance.id,
+		URL: reserved.instance.url,
+	}, request.forBackend(reserved.backend))
 	execution = time.Since(executionStarted)
+	h.state.release(reserved, executorDemote)
 	if failed != nil {
 		writeError(writer, failed.status, failed.kind, failed.message)
 		return
 	}
 	writeJSON(writer, http.StatusOK, completion)
-}
-
-// selectBackend picks the first configured mapping whose instance is currently
-// healthy. Selection order is the model's configured backends order.
-func (h *handler) selectBackend(mappings []config.ModelBackend) (config.Instance, string, bool) {
-	for _, mapping := range mappings {
-		if h.health.available(mapping.InstanceID) {
-			return h.instances[mapping.InstanceID], mapping.BackendModel, true
-		}
-	}
-	return config.Instance{}, "", false
 }
 
 type statusWriter struct {

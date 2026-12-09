@@ -363,3 +363,122 @@ func TestLoadMonitorConfiguration(t *testing.T) {
 		t.Errorf("Monitor = %#v", explicit.Monitor)
 	}
 }
+
+func TestLoadQueueAndCapacityDefaults(t *testing.T) {
+	legacy, err := Load(writeConfig(t, minimalConfig))
+	if err != nil {
+		t.Fatalf("Load() legacy error = %v", err)
+	}
+	if legacy.Models[0].QueueCapacity != DefaultQueueCapacity || legacy.Models[0].QueueTimeout.Duration != DefaultQueueTimeout {
+		t.Errorf("legacy queue defaults = %d, %v", legacy.Models[0].QueueCapacity, legacy.Models[0].QueueTimeout.Duration)
+	}
+	if legacy.ShutdownTimeout.Duration != DefaultShutdownTimeout {
+		t.Errorf("ShutdownTimeout = %v, want %v", legacy.ShutdownTimeout.Duration, DefaultShutdownTimeout)
+	}
+	if legacy.Instances[0].MaxConcurrency != DefaultMaxConcurrency {
+		t.Errorf("MaxConcurrency = %d, want %d", legacy.Instances[0].MaxConcurrency, DefaultMaxConcurrency)
+	}
+
+	canonical, err := Load(writeConfig(t, `{
+  "shutdown_timeout": "3s",
+  "backends": [{"id": "gpu-a", "url": "http://127.0.0.1:8081/v1/chat/completions", "max_concurrency": 4}],
+  "models": [{"id": "alias", "queue_capacity": 3, "queue_timeout": "250ms", "backends": [{"instance_id": "gpu-a", "backend_model": "backend-name"}]}]
+}`))
+	if err != nil {
+		t.Fatalf("Load() canonical error = %v", err)
+	}
+	if canonical.ShutdownTimeout.Duration != 3*time.Second {
+		t.Errorf("ShutdownTimeout = %v, want 3s", canonical.ShutdownTimeout.Duration)
+	}
+	if canonical.Instances[0].MaxConcurrency != 4 {
+		t.Errorf("MaxConcurrency = %d, want 4", canonical.Instances[0].MaxConcurrency)
+	}
+	if canonical.Models[0].QueueCapacity != 3 || canonical.Models[0].QueueTimeout.Duration != 250*time.Millisecond {
+		t.Errorf("queue settings = %d, %v", canonical.Models[0].QueueCapacity, canonical.Models[0].QueueTimeout.Duration)
+	}
+}
+
+func TestLoadAcceptsLargePositiveLimits(t *testing.T) {
+	// Positive-only validation: no arbitrary caps on capacities or durations
+	// beyond the overflow rule checked separately.
+	cfg, err := Load(writeConfig(t, `{
+  "execution_timeout": "2000h",
+  "backends": [{"id": "gpu-a", "url": "http://127.0.0.1:8081/v1/chat/completions", "max_concurrency": 4096}],
+  "models": [{"id": "alias", "queue_capacity": 5000, "queue_timeout": "1h", "backends": [{"instance_id": "gpu-a", "backend_model": "backend-name"}]}]
+}`))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Models[0].QueueCapacity != 5000 || cfg.Instances[0].MaxConcurrency != 4096 {
+		t.Errorf("limits = %d, %d", cfg.Models[0].QueueCapacity, cfg.Instances[0].MaxConcurrency)
+	}
+}
+
+func TestLoadRejectsQueueAndCapacityViolations(t *testing.T) {
+	tests := []struct {
+		name string
+		json string
+	}{
+		{"zero queue capacity", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_capacity":0,"backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"negative queue capacity", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_capacity":-1,"backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"null queue capacity", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_capacity":null,"backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"string queue capacity", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_capacity":"4","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"fractional queue capacity", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_capacity":2.5,"backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"zero queue timeout", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_timeout":"0s","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"negative queue timeout", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_timeout":"-1s","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"null queue timeout", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_timeout":null,"backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"numeric queue timeout", `{"backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_timeout":5,"backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"top-level queue timeout", `{"queue_timeout":"5s","backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"zero shutdown timeout", `{"shutdown_timeout":"0s","backend":{"url":"http://127.0.0.1:1"},"models":[{"id":"m","backend_model":"b"}]}`},
+		{"invalid shutdown timeout", `{"shutdown_timeout":"later","backend":{"url":"http://127.0.0.1:1"},"models":[{"id":"m","backend_model":"b"}]}`},
+		{"zero max concurrency", `{"backends":[{"id":"a","url":"http://127.0.0.1:1","max_concurrency":0}],"models":[{"id":"m","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"negative max concurrency", `{"backends":[{"id":"a","url":"http://127.0.0.1:1","max_concurrency":-2}],"models":[{"id":"m","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"null max concurrency", `{"backends":[{"id":"a","url":"http://127.0.0.1:1","max_concurrency":null}],"models":[{"id":"m","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"string max concurrency", `{"backends":[{"id":"a","url":"http://127.0.0.1:1","max_concurrency":"2"}],"models":[{"id":"m","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"duplicate chat url", `{"backends":[{"id":"a","url":"http://127.0.0.1:1/v1/chat/completions"},{"id":"b","url":"http://127.0.0.1:1/v1/chat/completions"}],"models":[{"id":"m","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+		{"write timeout overflow", `{"execution_timeout":"2562047h47m16s","backends":[{"id":"a","url":"http://127.0.0.1:1"}],"models":[{"id":"m","queue_timeout":"1s","backends":[{"instance_id":"a","backend_model":"b"}]}]}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := Load(writeConfig(t, test.json)); err == nil {
+				t.Fatal("Load() error = nil, want validation failure")
+			}
+		})
+	}
+}
+
+func TestLoadRejectsDuplicateLegacyAndCanonicalChatURLs(t *testing.T) {
+	// The legacy form has a single backend by construction; the canonical
+	// form must reject an exact duplicate chat URL instead of granting a
+	// copied endpoint its own capacity allocation.
+	_, err := Load(writeConfig(t, `{
+  "backends": [
+    {"id": "gpu-a", "url": "http://127.0.0.1:8081/v1/chat/completions"},
+    {"id": "gpu-b", "url": "http://127.0.0.1:8081/v1/chat/completions"}
+  ],
+  "models": [{"id": "m", "backends": [{"instance_id": "gpu-a", "backend_model": "b"}, {"instance_id": "gpu-b", "backend_model": "b"}]}]
+}`))
+	if err == nil {
+		t.Fatal("Load() error = nil, want duplicate chat URL rejection")
+	}
+	if strings.Contains(err.Error(), "127.0.0.1") {
+		t.Errorf("duplicate URL error echoes the endpoint value: %v", err)
+	}
+}
+
+func TestServerWriteTimeout(t *testing.T) {
+	cfg, err := Load(writeConfig(t, `{
+  "execution_timeout": "30s",
+  "backends": [{"id": "gpu-a", "url": "http://127.0.0.1:8081/v1/chat/completions"}],
+  "models": [
+    {"id": "one", "queue_timeout": "10s", "backends": [{"instance_id": "gpu-a", "backend_model": "b"}]},
+    {"id": "two", "queue_timeout": "45s", "backends": [{"instance_id": "gpu-a", "backend_model": "b"}]}
+  ]
+}`))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if got, want := cfg.ServerWriteTimeout(), 45*time.Second+30*time.Second+ServerWriteTimeoutSlack; got != want {
+		t.Errorf("ServerWriteTimeout() = %v, want %v", got, want)
+	}
+}

@@ -29,14 +29,15 @@ func testConfig(backendURL string) config.Config {
 		ExecutionTimeout:    config.Duration{Duration: time.Second},
 		HealthCheckInterval: config.Duration{Duration: time.Second},
 		HealthCheckTimeout:  config.Duration{Duration: time.Second},
+		ShutdownTimeout:     config.Duration{Duration: 15 * time.Second},
 		Monitor: config.MonitorConfig{
 			InstanceID:      config.DefaultMonitorInstanceID,
 			RefreshInterval: config.Duration{Duration: config.DefaultMonitorRefreshInterval},
 		},
 		Instances: []config.Instance{{ID: "default", URL: backendURL, HealthURL: backendURL + "/health"}},
-		Models: []config.Model{{ID: publicModel, Backends: []config.ModelBackend{
+		Models: withQueue([]config.Model{{ID: publicModel, Backends: []config.ModelBackend{
 			{InstanceID: "default", BackendModel: backendModel},
-		}}},
+		}}}, config.DefaultQueueCapacity, 100*time.Millisecond),
 	}
 }
 

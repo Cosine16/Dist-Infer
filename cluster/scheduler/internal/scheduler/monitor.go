@@ -23,15 +23,16 @@ type monitorHandler struct {
 	instanceID      string
 	refreshInterval time.Duration
 	modelIDs        []string
-	health          *HealthChecker
+	state           *DispatchState
 }
 
 // monitorStatus reports scheduler process observation plus sparse per-instance
 // backend availability. Alive means this status API responded. Ready means
-// configuration loaded and the HTTP service accepts requests; neither asserts
-// inference-backend health. ObservedAt is a UTC wall-clock display value;
-// browsers use their own receipt time for freshness. RefreshIntervalMS comes
-// from static configuration and changes only after a restart.
+// configuration loaded, the HTTP service accepts requests, and shutdown drain
+// has not begun; neither value asserts inference-backend health. ObservedAt is
+// a UTC wall-clock display value; browsers use their own receipt time for
+// freshness. RefreshIntervalMS comes from static configuration and changes
+// only after a restart.
 type monitorStatus struct {
 	InstanceID        string                   `json:"instance_id"`
 	Alive             bool                     `json:"alive"`
@@ -57,7 +58,7 @@ type monitorConfiguration struct {
 	ModelIDs   []string `json:"model_ids"`
 }
 
-func newMonitorHandler(cfg config.Config, health *HealthChecker) monitorHandler {
+func newMonitorHandler(cfg config.Config, state *DispatchState) monitorHandler {
 	modelIDs := make([]string, 0, len(cfg.Models))
 	for _, model := range cfg.Models {
 		modelIDs = append(modelIDs, model.ID)
@@ -67,7 +68,7 @@ func newMonitorHandler(cfg config.Config, health *HealthChecker) monitorHandler 
 		instanceID:      cfg.Monitor.InstanceID,
 		refreshInterval: cfg.Monitor.RefreshInterval.Duration,
 		modelIDs:        modelIDs,
-		health:          health,
+		state:           state,
 	}
 }
 
@@ -108,19 +109,14 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 	if !allowMonitorRead(w, r) {
 		return
 	}
-	// Instances report in configured order; availability is read live so the
-	// snapshot reflects the health gate at observation time.
-	instances := make([]monitorBackendInstance, 0, len(h.health.instances))
-	for _, instance := range h.health.instances {
-		instances = append(instances, monitorBackendInstance{
-			InstanceID: instance.id,
-			Available:  h.health.available(instance.id),
-		})
-	}
+	// Health and readiness come from one dispatch-state observation, so the
+	// snapshot is coherent: instances report in configured order and readiness
+	// flips to false once shutdown drain begins.
+	instances, draining := h.state.monitorSnapshot()
 	writeJSON(w, http.StatusOK, monitorStatus{
 		InstanceID:        h.instanceID,
 		Alive:             true,
-		Ready:             true,
+		Ready:             !draining,
 		ObservedAt:        time.Now().UTC(),
 		RefreshIntervalMS: h.refreshInterval.Milliseconds(),
 		Configuration: monitorConfiguration{

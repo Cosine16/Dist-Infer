@@ -132,9 +132,13 @@ func (g *testGate) wait() {
 // checkAll runs one synchronous probe pass over every instance. It is the
 // deterministic arrangement seam for tests; production probing uses Run.
 func (c *HealthChecker) checkAll(ctx context.Context) {
-	for _, instance := range c.instances {
+	for _, instance := range c.state.instances {
 		c.probe(ctx, instance)
 	}
+}
+
+func (c *HealthChecker) available(instanceID string) bool {
+	return c.state.available(instanceID)
 }
 
 func healthTestConfig(executionTimeout time.Duration, instances []config.Instance, models []config.Model) config.Config {
@@ -144,6 +148,7 @@ func healthTestConfig(executionTimeout time.Duration, instances []config.Instanc
 		ExecutionTimeout:    config.Duration{Duration: executionTimeout},
 		HealthCheckInterval: config.Duration{Duration: 20 * time.Millisecond},
 		HealthCheckTimeout:  config.Duration{Duration: time.Second},
+		ShutdownTimeout:     config.Duration{Duration: 15 * time.Second},
 		Monitor: config.MonitorConfig{
 			InstanceID:      config.DefaultMonitorInstanceID,
 			RefreshInterval: config.Duration{Duration: config.DefaultMonitorRefreshInterval},
@@ -153,15 +158,35 @@ func healthTestConfig(executionTimeout time.Duration, instances []config.Instanc
 	}
 }
 
+// withQueue sets explicit queue limits on every model of a directly
+// constructed fixture, which bypasses config.Load defaults.
+func withQueue(models []config.Model, capacity int, timeout time.Duration) []config.Model {
+	for index := range models {
+		models[index].QueueCapacity = capacity
+		models[index].QueueTimeout = config.Duration{Duration: timeout}
+	}
+	return models
+}
+
 func singleModel(mappings ...config.ModelBackend) []config.Model {
-	return []config.Model{{ID: publicModel, Backends: mappings}}
+	// A short queue timeout keeps no-slot scenarios fast: an undispatched
+	// request now waits for capacity and expires with 503 queue_timeout.
+	return withQueue([]config.Model{{ID: publicModel, Backends: mappings}}, config.DefaultQueueCapacity, 100*time.Millisecond)
+}
+
+// newDispatchHandler builds the handler, checker, and dispatch state without
+// arranging any health observation: every instance starts unavailable.
+func newDispatchHandler(cfg config.Config, logs io.Writer) (http.Handler, *HealthChecker, *DispatchState) {
+	checker := NewHealthChecker(cfg)
+	state := NewDispatchState(cfg, checker)
+	return NewHandler(cfg, state, slog.New(slog.NewJSONHandler(logs, nil))), checker, state
 }
 
 // newHealthHandler builds the handler without arranging any health
 // observation: every instance starts unavailable.
 func newHealthHandler(cfg config.Config, logs io.Writer) (http.Handler, *HealthChecker) {
-	checker := NewHealthChecker(cfg)
-	return NewHandler(cfg, checker, slog.New(slog.NewJSONHandler(logs, nil))), checker
+	handler, checker, _ := newDispatchHandler(cfg, logs)
+	return handler, checker
 }
 
 func waitFor(t *testing.T, message string, condition func() bool) {
@@ -184,8 +209,8 @@ func TestDispatchRequiresHealthyInstance(t *testing.T) {
 	handler, checker := newHealthHandler(cfg, io.Discard)
 
 	response := performRequest(handler, validRequestBody)
-	if response.Code != http.StatusServiceUnavailable || responseErrorType(t, response.Body.Bytes()) != "backend_unavailable" {
-		t.Fatalf("unhealthy response = %d %s, want 503 backend_unavailable", response.Code, response.Body.String())
+	if response.Code != http.StatusServiceUnavailable || responseErrorType(t, response.Body.Bytes()) != "queue_timeout" {
+		t.Fatalf("unhealthy response = %d %s, want 503 queue_timeout", response.Code, response.Body.String())
 	}
 	if backend.chatCalls.Load() != 0 {
 		t.Fatalf("chat calls = %d, want 0 before any successful health check", backend.chatCalls.Load())
@@ -584,8 +609,8 @@ func assertSuspendedThenRecovers(t *testing.T, handler http.Handler, checker *He
 		t.Fatalf("failure response = %d %s, want %d %s", response.Code, response.Body.String(), wantStatus, wantType)
 	}
 	gated := performRequest(handler, validRequestBody)
-	if gated.Code != http.StatusServiceUnavailable || responseErrorType(t, gated.Body.Bytes()) != "backend_unavailable" {
-		t.Fatalf("after demotion = %d %s, want 503 backend_unavailable", gated.Code, gated.Body.String())
+	if gated.Code != http.StatusServiceUnavailable || responseErrorType(t, gated.Body.Bytes()) != "queue_timeout" {
+		t.Fatalf("after demotion = %d %s, want 503 queue_timeout", gated.Code, gated.Body.String())
 	}
 	backend.setChat(normalChat)
 	checker.checkAll(context.Background())
@@ -780,24 +805,21 @@ func TestParentDeadlineKeepsInstanceAvailable(t *testing.T) {
 }
 
 func TestTransportTimeoutWithLiveContextKeeps504AndSuspends(t *testing.T) {
-	cfg := healthTestConfig(time.Second,
-		[]config.Instance{{ID: "gpu-a", URL: "http://127.0.0.1:9/v1/chat/completions", HealthURL: "http://127.0.0.1:9/health"}},
-		singleModel(config.ModelBackend{InstanceID: "gpu-a", BackendModel: backendModel}))
-	checker := NewHealthChecker(cfg)
-	executor := newInferenceExecutor(time.Minute, checker)
+	executor := newInferenceExecutor(time.Minute)
 	executor.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		// A lower-level transport timeout while the caller context is alive.
 		return nil, fmt.Errorf("transport exchange: %w", context.DeadlineExceeded)
 	})
-	_, failed := executor.execute(context.Background(), "req-test", publicModel, cfg.Instances[0], backendRequest{
+	instance := config.Instance{ID: "gpu-a", URL: "http://127.0.0.1:9/v1/chat/completions"}
+	_, failed, demote := executor.execute(context.Background(), "req-test", publicModel, instance, backendRequest{
 		Model:    backendModel,
 		Messages: []chatMessage{{Role: "user", Content: "hi"}},
 	})
 	if failed == nil || failed.status != http.StatusGatewayTimeout || failed.kind != "backend_timeout" {
 		t.Fatalf("execute() failure = %#v, want 504 backend_timeout", failed)
 	}
-	if checker.available("gpu-a") {
-		t.Error("transport timeout with a live caller context did not suspend the instance")
+	if !demote {
+		t.Error("transport timeout with a live caller context did not decide demotion")
 	}
 }
 
@@ -856,9 +878,7 @@ func TestStaleProbeDoesNotOverrideExecutionFailure(t *testing.T) {
 }
 
 func TestBackendRequestHasNoReplayHook(t *testing.T) {
-	cfg := healthTestConfig(time.Second, nil, nil)
-	checker := NewHealthChecker(cfg)
-	executor := newInferenceExecutor(time.Second, checker)
+	executor := newInferenceExecutor(time.Second)
 	var captured *http.Request
 	executor.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		captured = r
@@ -869,12 +889,15 @@ func TestBackendRequestHasNoReplayHook(t *testing.T) {
 		}, nil
 	})
 	instance := config.Instance{ID: "gpu-a", URL: "http://127.0.0.1:9/v1/chat/completions"}
-	_, failed := executor.execute(context.Background(), "req-test", publicModel, instance, backendRequest{
+	_, failed, demote := executor.execute(context.Background(), "req-test", publicModel, instance, backendRequest{
 		Model:    backendModel,
 		Messages: []chatMessage{{Role: "user", Content: "hi"}},
 	})
 	if failed != nil {
 		t.Fatalf("execute() failure = %#v", failed)
+	}
+	if demote {
+		t.Error("successful execution decided demotion")
 	}
 	if captured == nil {
 		t.Fatal("transport did not observe the backend request")
