@@ -1,6 +1,6 @@
-# Inference scheduler: static instances and health
+# Inference scheduler: bounded queues, capacity and health
 
-A standard-library Go HTTP service that forwards nonstreaming text chat requests to **already-running** OpenAI-compatible backends. It does not start or stop inference processes. Each request is dispatched to the first configured healthy instance mapped to the requested model; queues and capacity scheduling belong to later work.
+A standard-library Go HTTP service that forwards nonstreaming text chat requests to **already-running** OpenAI-compatible backends. It does not start or stop inference processes. Each request is dispatched to a configured healthy instance mapped to the requested model: instances carry their own execution capacity shared by every model mapped to them, and each public model has a bounded FIFO queue with a wait timeout, with reservations rotating across the model's healthy instances in round-robin order.
 
 For the module map, request/monitor reading paths, and maintainer verification boundaries, see the [cluster maintainer guide (中文)](../../docs/guides/cluster-maintainer.md).
 
@@ -45,17 +45,21 @@ Configuration is loaded and fully validated once at startup. Restart to change i
 | `execution_timeout` | No | `"120s"`; positive Go duration string |
 | `health_check_interval` | No | `"1s"`; positive Go duration string |
 | `health_check_timeout` | No | `"1s"`; positive Go duration string |
+| `shutdown_timeout` | No | `"15s"`; positive Go duration string. Bounds graceful process drain: queued waiters are woken immediately, in-flight requests get up to this long to finish before a hard stop cancels them |
 | `monitor.instance_id` | No | `"default"`; nonempty stable instance identity without surrounding whitespace |
 | `monitor.refresh_interval` | No | `"5s"`; positive Go duration string |
 | `backends` | Yes | At least one static instance |
 | `backends[].id` | Yes | Unique public safe label: ASCII letters, digits, dots, underscores, and hyphens, with at least one letter or digit. IDs appear in monitor status and request logs |
 | `backends[].url` | Yes | Absolute `http` or `https` chat-completions URL with a nonempty host. Numeric ports must be 1–65535. An omitted port uses the scheme default. Userinfo, queries, and fragments are disallowed |
 | `backends[].health_path` | No | `"/health"`; root-relative URI path on the same origin with a single leading `/`. Queries, fragments, backslashes (raw or percent-encoded), scheme-relative or absolute URLs, invalid percent escapes, empty strings, and explicit `null` are rejected. Valid percent-encoded segments are sent exactly once |
+| `backends[].max_concurrency` | No | `1`; positive integer. The number of executions this instance may run at once, **shared by every model mapped to it**. One ID is one already-running execution endpoint: two `backends[]` entries with the exact same chat URL are rejected, so a copied endpoint cannot claim a second independent capacity allocation; map additional models to the same instance instead |
 | `models` | Yes | At least one mapping; public `id` values must be unique |
 | `models[].id` | Yes | Nonempty cluster model ID without surrounding whitespace |
 | `models[].backends` | Yes | At least one mapping; each instance may appear at most once per model. The configured order is the selection order |
 | `models[].backends[].instance_id` | Yes | A configured `backends[].id` |
 | `models[].backends[].backend_model` | Yes | Nonblank backend model name; may be a local backend path |
+| `models[].queue_capacity` | No | `16`; positive integer. How many requests of this model may wait for capacity at once |
+| `models[].queue_timeout` | No | `"15s"`; positive Go duration string. How long one accepted request may wait for capacity before it fails with 503 `queue_timeout` |
 
 ### Legacy form
 
@@ -73,17 +77,26 @@ The legacy single-backend form stays accepted and normalizes to one static insta
 }
 ```
 
-`backend.health_path` is optional and follows the same rules and default as `backends[].health_path`. Each `models[].backend_model` maps the public model to the `default` instance. Both forms normalize into the same runtime instance/model mapping, so behavior below is identical for either input.
+`backend.health_path` is optional and follows the same rules and default as `backends[].health_path`. The legacy `backend` object also accepts an optional `max_concurrency` with the same per-instance meaning and a default of 1. Each `models[].backend_model` maps the public model to the `default` instance. Both forms normalize into the same runtime instance/model mapping, so behavior below is identical for either input.
 
-The example binds only to loopback. A field-network address such as `192.168.50.2:8080` must be configured explicitly. This slice has no authentication, TLS, or source allowlist; do not expose it to untrusted networks. Configuring an address does not change firewall or network settings.
+The example binds only to loopback and configures one backend. Add one `backends[]` entry with its own `url` for every additional running endpoint and reference each entry's `id` from the models that should use it. For example, a second llama.cpp on port 8082 becomes `{"id": "local-llm-b", "url": "http://127.0.0.1:8082/v1/chat/completions"}` in `backends[]`, and a model that should use it gains a mapping `{"instance_id": "local-llm-b", "backend_model": "..."}` in its `models[].backends` list. A field-network address such as `192.168.50.2:8080` must be configured explicitly. This slice has no authentication, TLS, or source allowlist; do not expose it to untrusted networks. Configuring an address does not change firewall or network settings.
 
-The HTTP server also uses 5-second read-header, 15-second request-read, and 60-second idle timeouts. Its write timeout is the configured execution timeout plus 15 seconds. Successful backend responses are limited to 4 MiB.
+The HTTP server also uses 5-second read-header, 15-second request-read, and 60-second idle timeouts. Its write deadline is the longest configured `queue_timeout` plus the execution timeout plus 15 seconds of slack; validation rejects configurations whose values would overflow that sum. Successful backend responses are limited to 4 MiB.
 
 ## Inference instances and health
 
 Every configured instance owns one health state, shared by all models that map to it, and every instance starts **unavailable**. The scheduler probes each instance with a bounded `GET` to its health URL (the instance origin plus its health path): only a 2xx status counts as healthy, redirects are not followed, and the observation completes on the response headers — the body is closed unread, so a stalled payload cannot delay recovery. The first check runs as soon as the process starts and repeats every `health_check_interval`, each probe bounded by `health_check_timeout`. At most one probe per instance runs at a time, and a slow instance never delays probes of other instances or HTTP requests.
 
-A chat request is dispatched to the first configured healthy instance mapped to the requested model, using that mapping's `backend_model`. When no mapped instance is healthy the request fails with 503 `backend_unavailable` and nothing is dispatched; an unknown public model remains 404 `model_not_found`.
+A chat request takes capacity on a configured healthy instance mapped to the requested model, using that mapping's `backend_model`. Selection starts at the model's round-robin cursor and advances past each unhealthy or full instance to the next eligible mapping. When every mapped instance is unhealthy or full, the request waits in its model's FIFO queue and is awakened by a capacity release or a health recovery without any client retry. An unknown public model remains 404 `model_not_found`.
+
+## Queues, capacity and dispatch
+
+Limits are set at two different levels, and the distinction matters:
+
+- **Per instance** (`backends[].max_concurrency`): how many requests may execute on that backend at once, shared by all models mapped to it. Reserved and in-flight executions consume the instance slot until the backend execution completes, which happens before the client response finishes writing.
+- **Per public model** (`models[].queue_capacity`, `models[].queue_timeout`): how many requests of that model may wait unassigned, and for how long. Queues are FIFO in arrival order; a request may skip the queue and take capacity immediately only when no earlier request of the same model is still waiting.
+
+Selection for a queued (or immediate) reservation starts at a per-model round-robin cursor over the model's configured mappings and skips unhealthy or full instances, so consecutive requests spread across eligible instances and a busy instance never blocks a model that also maps to a free one. Cancellation and expiration remove a waiter promptly under the dispatch lock: assign-versus-cancel has exactly one winner, an assigned-but-canceled request releases its slot without calling the backend, and a dead waiter never blocks the queue. Health demotion and capacity release are atomic relative to selecting the next request, so a just-demoted instance is never picked by the dispatch that follows.
 
 A connection failure, an execution timeout (including a stalled response body), or an incomplete transport-level read suspends the dispatched instance: it receives no further requests until a health check started after the failure succeeds. A probe that began before the failure is stale and cannot mark the instance healthy. Backend HTTP 4xx/5xx responses, chat redirects, and caller cancellation or deadlines leave availability unchanged; a caller-imposed deadline still produces the established 504 `backend_timeout` response. Health polling runs only under the process lifecycle: it starts with the server and is canceled and awaited when the server stops.
 
@@ -91,7 +104,7 @@ A connection failure, an execution timeout (including a stalled response body), 
 
 The scheduler serves the browser page at `GET /`, its module at `GET /monitor.mjs`, and a read-only snapshot at `GET /api/v1/monitor/status`. Monitor endpoints reject query parameters and methods other than GET.
 
-The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at`, `refresh_interval_ms`, a configuration summary containing only public model IDs and their count, and `backend_instances`: one sparse entry per configured inference instance with its public `instance_id` and current `available` flag, in configured order. `alive` means the status API responded; `ready` means configuration loaded and the HTTP service can accept requests. Neither value asserts inference-backend or model health; per-instance `available` reflects the health gate at observation time. Backend URLs, health paths, and backend model names are not exposed.
+The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at`, `refresh_interval_ms`, a configuration summary containing only public model IDs and their count, and `backend_instances`: one sparse entry per configured inference instance with its public `instance_id` and current `available` flag, in configured order. `alive` means the status API responded; `ready` means configuration loaded, the HTTP service accepts requests, and shutdown drain has not begun — once drain starts, `ready` is false while the process can still respond. Neither value asserts inference-backend or model health; per-instance `available` reflects the health gate at observation time. Backend URLs, health paths, and backend model names are not exposed.
 
 The page refreshes at the configured interval and aborts a status request after one interval so a hung request cannot block later refreshes. It uses its own last-successful reception time rather than the board clock: after three intervals without a successful snapshot it displays `状态过期`, and a failed or timed-out request displays `监视中断 / 未知`. In both cases the last successful snapshot remains explicitly labelled instead of being presented as current.
 
@@ -122,7 +135,10 @@ Errors use the JSON shape `{"error":{"message":"...","type":"..."}}` and never i
 | Unknown cluster model | 404 | `model_not_found` |
 | Unknown endpoint | 404 | `not_found` |
 | Wrong method | 405 | `invalid_request_error` |
-| No healthy instance mapped to the model | 503 | `backend_unavailable` |
+| Model queue is full | 429 | `queue_full` |
+| Wait for capacity exceeds the model's `queue_timeout` | 503 | `queue_timeout` |
+| Caller canceled while waiting for capacity | 502 | `backend_unavailable` |
+| Scheduler shutdown has begun | 503 | `scheduler_shutting_down` |
 | Backend HTTP 4xx/5xx | Same status | `backend_error` |
 | Backend connection failure | 502 | `backend_unavailable` |
 | Backend redirect, invalid/oversized success response, or other invalid backend status | 502 | `backend_error` |
@@ -130,7 +146,11 @@ Errors use the JSON shape `{"error":{"message":"...","type":"..."}}` and never i
 
 A request is dispatched at most once. Redirects are not followed, and there is no retry after connection failure, timeout, or an HTTP backend error. Client cancellation is propagated through the backend request context, although a backend may already have performed work. A connection failure, execution timeout, or incomplete response read suspends the dispatched instance until a later health check succeeds; backend HTTP 4xx/5xx and caller cancellation or deadline do not change availability.
 
-Each request emits one JSON log record to standard error with request ID, public model ID, dispatch flag, status, total duration, and (when dispatched) execution duration and the dispatched instance's configured ID. Startup logs include only listen address and model count. Prompts, completions, backend URLs/model names, credentials, and backend bodies are not logged.
+Each request emits one JSON log record to standard error with request ID, public model ID, dispatch flag, status, queue wait (`queue_ms`), total duration, and (when dispatched) execution duration and the dispatched instance's configured ID. Startup logs include only listen address and model count. Prompts, completions, backend URLs/model names, credentials, and backend bodies are not logged.
+
+## Graceful shutdown
+
+SIGINT (Ctrl+C on every platform, including Windows console events) and SIGTERM start a graceful drain: admission stops immediately, every queued waiter is woken with 503 `scheduler_shutting_down`, health polling stops and is awaited, and in-flight requests keep their reserved capacity for up to `shutdown_timeout`. A second signal, or the bound expiring, escalates to a hard stop that cancels in-flight backend executions and closes the server. Readiness (`ready` in the monitor snapshot) reports the draining state while the process can still respond.
 
 ## Verification and cross-build
 
@@ -143,8 +163,20 @@ go build ./cmd/scheduler
 GOOS=linux GOARCH=arm64 go build -o scheduler-linux-arm64 ./cmd/scheduler
 ```
 
-Go tests use local `httptest` HTTP backends and cover mapping, strict request rejection, response/log sanitization, body and execution bounds, backend errors, connection failure, redirects, single dispatch, health gating and recovery, demotion on transport failure and timeout, stale-probe handling, strict legacy/canonical configuration, and monitor HTTP contracts. Browser tests use Node's built-in test runner with injected fetch, clock, and timer boundaries to cover rendering, automatic refresh, stale snapshots, and monitoring-channel failure. Cross-building is not device or live-backend validation.
+Go tests use local `httptest` HTTP backends and cover mapping, strict request rejection, response/log sanitization, body and execution bounds, backend errors, connection failure, redirects, single dispatch, health gating and recovery, demotion on transport failure and timeout, stale-probe handling, strict legacy/canonical configuration, and monitor HTTP contracts. Queue and capacity behavior is covered through public handler responses and observed backend HTTP requests: FIFO order from decoded request bodies, round robin across instances, per-instance capacity shared across models, independent instances, 429 `queue_full` and 503 `queue_timeout` bodies, dispatch on health recovery, queued and assigned cancellation, cancel-versus-reserve exactly-once, capacity release after backend errors, slot release before a blocked client write, and graceful drain waking queued waiters. Browser tests use Node's built-in test runner with injected fetch, clock, and timer boundaries to cover rendering, automatic refresh, stale snapshots, and monitoring-channel failure. Cross-building is not device or live-backend validation.
+
+## Board acceptance status
+
+#8 tracks the multi-backend run on this exact revision.
+
+Current verified single-backend baseline (2026-12-09 22:48 CST, revision cc50a35): the RK3566 board completed one alpha dispatch at 2204 ms over eth0 with HTTP 200 against the Windows Qwen3.5 0.8B Q8_0 backend. See [#8 evidence](https://github.com/Cosine16/Inblank-AgentBuilder/issues/8#issuecomment-7554913694).
+
+Historical single-backend evidence (2026-12-06, board-to-PC): before this work, a scheduler on the trusted field Ethernet (`:18180`) completed one dispatch against an isolated llama.cpp loopback (`:18181`) on the PC, public model `qwen3.5-0.8b-q8`, status 200, `dispatched: true`, execution 5685 ms per the local 18:05:58 CST log. Only the two started PIDs were cleaned up. This predates bounded queues and multi-backend scheduling.
+
+Windows baseline at ab4e9a5: CPU llama.cpp (Qwen3.5 0.8B Q8_0) on loopback returned HTTP 200 with nonempty assistant text for one dispatch in 2415 ms.
+
+A later ECS x86_64 loopback baseline (SmolLM2-135M, HTTP 200, one dispatch in 281 ms) supplements this evidence.
 
 ## Deliberately out of scope
 
-Request queues, configured capacity, concurrency scheduling, round robin or load-based selection, persistent jobs, graceful drain, remote lifecycle control, authentication/TLS, streaming, tools, and multimodal input belong to later work. Selection is static — the first configured healthy instance wins — and node monitoring is not part of this slice.
+Persistent jobs, node registration and remote lifecycle control, authentication/TLS, streaming, tools, and multimodal input belong to later work. Selection is round robin over configured mappings — there is no load-based selection — and node monitoring is not part of this slice.

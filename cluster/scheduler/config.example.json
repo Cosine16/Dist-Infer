@@ -4,6 +4,7 @@
   "execution_timeout": "120s",
   "health_check_interval": "1s",
   "health_check_timeout": "1s",
+  "shutdown_timeout": "15s",
   "monitor": {
     "instance_id": "local-scheduler",
     "refresh_interval": "5s"
@@ -12,12 +13,15 @@
     {
       "id": "local-llm",
       "url": "http://127.0.0.1:8081/v1/chat/completions",
-      "health_path": "/health"
+      "health_path": "/health",
+      "max_concurrency": 1
     }
   ],
   "models": [
     {
       "id": "qwen3.5-0.8b-q8",
+      "queue_capacity": 16,
+      "queue_timeout": "15s",
       "backends": [
         {
           "instance_id": "local-llm",
