@@ -1,5 +1,5 @@
 {
-    "cmake.sourceDirectory": "${workspaceFolder}/field-network/native",
+    "cmake.sourceDirectory": "${workspaceFolder}/node-serv/AIoT-rk3566/field-network/native",
     "cmake.copyCompileCommands": "${workspaceFolder}/.cache/host-compile-commands.json",
     "cmake.configureSettings": {
         "CMAKE_EXPORT_COMPILE_COMMANDS": true

@@ -1,5 +1,5 @@
 # clangd 读取仓库根目录的 compile_commands.json（Android/arm64 全量，含 main/platform/lease_platform）。
-# 生成方式见 field-network/deploy/README.md 的 clangd 一节。
+# 生成方式见 node-serv/AIoT-rk3566/field-network/deploy/README.md 的 clangd 一节。
 CompileFlags:
   # 诊断用的 clang 版本与 NDK clang 不同，-Werror 会把新版本的告警误报成错误。
   Remove: [-Werror]

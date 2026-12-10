@@ -24,11 +24,11 @@ Native 守护进程观察有线、无线、SSH 与配置状态，在既有策略
 | 运行时基础 | 时钟、命令、存储、进程、FD、临时文件和路由分析 | `runtime.hpp`、`process.hpp`、`resources.hpp` |
 | 恢复工作流 | 配置切换、有线/无线/SSH 恢复和状态发布 | `configuration_coordinator.*`、`wired_recovery.*`、`wireless_recovery.*`、`ssh_supervisor.*` |
 
-源码位于 [Native src](../../field-network/native/src/)。这里的 C++ 头文件是进程及测试内部接口；构建目标的 `PUBLIC` 链接和 include 可见性不代表稳定外部 SDK 或 ABI 承诺。
+源码位于 [Native src](../../node-serv/AIoT-rk3566/field-network/native/src/)。这里的 C++ 头文件是进程及测试内部接口；构建目标的 `PUBLIC` 链接和 include 可见性不代表稳定外部 SDK 或 ABI 承诺。
 
 ## 3. 阅读路径 A：一次主循环
 
-从 [main.cpp](../../field-network/native/src/main.cpp) 开始，沿一轮循环阅读：
+从 [main.cpp](../../node-serv/AIoT-rk3566/field-network/native/src/main.cpp) 开始，沿一轮循环阅读：
 
 1. 订阅链路、IPv4 和路由 Netlink 事件；无事件时也有有界等待。
 2. 观察 SSH，再观察网络。
@@ -66,10 +66,10 @@ Native 守护进程观察有线、无线、SSH 与配置状态，在既有策略
 
 ## 6. 外部契约与文档
 
-- [Native 接口说明](../../field-network/INTERFACES.md)：CLI、配置/状态文件、权限、init、SELinux 与镜像依赖。
-- [Native 构建与部署](../../field-network/deploy/README.md)：Android 工具链、交叉构建和部署约束。
-- [Native 发布说明](../../field-network/deploy/RELEASE.md)：发布物、Build ID、符号和诊断原则。
-- [配置模块说明](../../field-network/config/README.md)：APK 与 SSH 管理员共享配置的边界。
+- [Native 接口说明](../../node-serv/AIoT-rk3566/field-network/INTERFACES.md)：CLI、配置/状态文件、权限、init、SELinux 与镜像依赖。
+- [Native 构建与部署](../../node-serv/AIoT-rk3566/field-network/deploy/README.md)：Android 工具链、交叉构建和部署约束。
+- [Native 发布说明](../../node-serv/AIoT-rk3566/field-network/deploy/RELEASE.md)：发布物、Build ID、符号和诊断原则。
+- [配置模块说明](../../node-serv/AIoT-rk3566/field-network/config/README.md)：APK 与 SSH 管理员共享配置的边界。
 
 状态结构、运行记录或 CLI 语义变化时，同步更新这些文档和兼容性测试。`reason` 是恢复诊断，不是稳定的当前故障码；`status.json` 的现有字节兼容测试说明新增字段也需要显式审查。
 
@@ -78,7 +78,7 @@ Native 守护进程观察有线、无线、SSH 与配置状态，在既有策略
 在具备 CMake 和 C++ 编译器的 Linux/WSL 环境，从仓库根目录运行：
 
 ```sh
-cmake -S field-network/native -B out/native-host -DCMAKE_BUILD_TYPE=Debug
+cmake -S node-serv/AIoT-rk3566/field-network/native -B out/native-host -DCMAKE_BUILD_TYPE=Debug
 cmake --build out/native-host --parallel 2
 ctest --test-dir out/native-host --output-on-failure --no-tests=error
 ```

@@ -38,11 +38,11 @@ Triage 标签的含义见 [标签映射](docs/agents/triage-labels.md)。
 
 | 区域 | 当前验证入口 |
 | --- | --- |
-| cluster scheduler | [Scheduler README](cluster/scheduler/README.md) 与 [维护者导读](docs/guides/cluster-maintainer.md)：Go 测试、go vet、Node 浏览器测试和构建 |
+| cluster scheduler | [Scheduler README](cluster-ctl/scheduler/README.md) 与 [维护者导读](docs/guides/cluster-maintainer.md)：Go 测试、go vet、Node 浏览器测试和构建 |
 | Native 维护者导读 | [模块地图、阅读路径与主机测试](docs/guides/native-maintainer.md) |
-| Native Android | [Native 构建与部署](field-network/deploy/README.md)：工具链、交叉构建和部署约束 |
-| Native 外部契约 | [接口说明](field-network/INTERFACES.md)：CLI、配置、状态、权限和镜像依赖 |
-| Native 发布与诊断 | [发布说明](field-network/deploy/RELEASE.md)：发布物、符号和诊断验证 |
+| Native Android | [Native 构建与部署](node-serv/AIoT-rk3566/field-network/deploy/README.md)：工具链、交叉构建和部署约束 |
+| Native 外部契约 | [接口说明](node-serv/AIoT-rk3566/field-network/INTERFACES.md)：CLI、配置、状态、权限和镜像依赖 |
+| Native 发布与诊断 | [发布说明](node-serv/AIoT-rk3566/field-network/deploy/RELEASE.md)：发布物、符号和诊断验证 |
 
 主机测试、Android 交叉构建和真实 RK3566 验收回答不同问题：
 
@@ -68,4 +68,4 @@ Triage 标签的含义见 [标签映射](docs/agents/triage-labels.md)。
 
 ## 7. 发布
 
-发布标签、配对发布物、签名、Build ID 和符号包规则统一遵循 [Native 发布说明](field-network/deploy/RELEASE.md)。贡献指南不维护第二份发布流程。
+发布标签、配对发布物、签名、Build ID 和符号包规则统一遵循 [Native 发布说明](node-serv/AIoT-rk3566/field-network/deploy/RELEASE.md)。贡献指南不维护第二份发布流程。

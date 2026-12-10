@@ -11,7 +11,7 @@
 - 监视器的进程存活/接入状态不是后端健康。后端可用还要求 2xx JSON 响应中的 `status` 严格为 `ok`，端口或任意 2xx 都不能证明 llama.cpp 身份。
 - 健康响应体最多读取 64 KiB，健康超时覆盖响应头与响应体；健康正文不得进入日志或监视快照。节点注册和持久作业仍属后续工作。
 
-当前运行和接口行为以 [Scheduler README](../../cluster/scheduler/README.md) 为准。历史设计文档描述未来方案时，不能据此给代码写“已实现”的注释。
+当前运行和接口行为以 [Scheduler README](../../cluster-ctl/scheduler/README.md) 为准。历史设计文档描述未来方案时，不能据此给代码写“已实现”的注释。
 
 ## 2. 模块地图
 
@@ -19,14 +19,14 @@
 | --- | --- | --- |
 | 进程入口 | 参数、配置加载、HTTP Server 超时 | `cmd/scheduler` |
 | 配置 | JSON 严格解析、默认值、网络与监视配置校验 | `internal/config` |
-| HTTP 接入 | 路由、请求 ID、日志、公开错误 | `internal/scheduler` 的 handler |
+| HTTP 接入 | 路由、请求 ID、日志、公开错误 | `internal/cluster/transport` 的 handler |
 | 请求与响应 | 严格白名单、可选值三态、后端响应重建与脱敏 | request、response |
-| 后端执行 | 超时、取消、单次执行、后端错误分类和大小上限 | inference |
-| 调度状态 | 实例健康、容量与每模型等待队列的单一锁内状态；保留、释放、降级与选择下一个请求彼此原子 | internal/scheduler 的 state |
+| 后端执行 | 超时、取消、单次执行、后端错误分类和大小上限 | `internal/node/runtime` ? inference ? health |
+| 调度状态 | 实例健康、容量与每模型等待队列的单一锁内状态；保留、释放、降级与选择下一个请求彼此原子 | internal/cluster/transport 的 state |
 | 监视快照与静态托管 | 实例身份、存活/接入、公开模型与后端可用性摘要、Vue 构建产物嵌入 | monitor Go 代码与 `web/dist` |
-| 浏览器监视器 | Vue 3 面板、周期/手动刷新、超时中止、过期/失败状态、最后成功快照 | `internal/scheduler/web/src` 与公开 Vitest 测试 |
+| 浏览器监视器 | Vue 3 面板、周期/手动刷新、超时中止、过期/失败状态、最后成功快照 | `internal/cluster/transport/web/src` 与公开 Vitest 测试 |
 
-源码位于 [cluster/scheduler](../../cluster/scheduler/)。内部包不是稳定的外部 Go SDK；优先通过 HTTP 合同和公开测试理解行为。
+源码位于 [cluster-ctl/scheduler](../../cluster-ctl/scheduler/)。内部包不是稳定的外部 Go SDK；优先通过 HTTP 合同和公开测试理解行为。
 
 ## 3. 阅读路径 A：启动与配置
 
@@ -66,16 +66,16 @@ curl http://127.0.0.1:8080/api/v1/monitor/status
 - 防重叠闸门锁保证同一时间只有一轮刷新；超时竞速与 abort 共同防止挂起请求永久阻塞后续刷新。
 - 监视失败优先于过期；恢复成功前，不会因为等待更久而把失败覆盖成普通过期。
 - 控制器的首次完成 Promise 与快照的 `ready` 布尔值不是同一概念；停止周期定时器也不等于完整中止所有进行中工作。
-- 前端源码和测试位于 `internal/scheduler/web/src`，生产构建由 Go 从已提交的 `web/dist` 嵌入；前端变更后必须重新构建并同步产物。
+- 前端源码和测试位于 `internal/cluster/transport/web/src`，生产构建由 Go 从已提交的 `web/dist` 嵌入；前端变更后必须重新构建并同步产物。
 
 ## 6. 最小接手路线
 
-从 [Scheduler README](../../cluster/scheduler/README.md) 准备配置并启动，然后打开根页面。先用状态 API 确认实例与公开模型，再运行一个公开成功测试观察别名映射和响应脱敏：
+从 [Scheduler README](../../cluster-ctl/scheduler/README.md) 准备配置并启动，然后打开根页面。先用状态 API 确认实例与公开模型，再运行一个公开成功测试观察别名映射和响应脱敏：
 
 ```sh
-cd cluster/scheduler
-go test ./internal/scheduler -run '^TestChatCompletionMapsAliasAndSanitizesResponseAndLogs$'
-go test ./internal/scheduler -run '^TestMonitorStatus$'
+cd cluster-ctl/scheduler
+go test ./internal/cluster/transport -run '^TestChatCompletionMapsAliasAndSanitizesResponseAndLogs$'
+go test ./internal/cluster/transport -run '^TestMonitorStatus$'
 ```
 
 这些测试使用本地测试后端，不需要真实模型。真实后端和 RK3566 板端联调是后续独立验证，不得从测试成功推断板端网络已经畅通。
@@ -83,7 +83,7 @@ go test ./internal/scheduler -run '^TestMonitorStatus$'
 ## 7. 验证入口
 
 ```sh
-cd cluster/scheduler/internal/scheduler/web
+cd cluster-ctl/scheduler/internal/cluster/transport/web
 npm ci
 npm run typecheck
 npm test

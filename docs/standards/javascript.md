@@ -1,6 +1,6 @@
 # 浏览器 TypeScript、Vue、HTML 与 CSS 注释约定
 
-适用于 cluster scheduler 内嵌的 Vue 3 + TypeScript 监视器。源码、npm lockfile、Vite 构建产物和 Vitest 测试位于 `cluster/scheduler/internal/scheduler/web/`；生产仍由 Go 单进程托管，不引入独立前端服务。
+适用于 cluster scheduler 内嵌的 Vue 3 + TypeScript 监视器。源码、npm lockfile、Vite 构建产物和 Vitest 测试位于 `cluster-ctl/scheduler/internal/cluster/transport/web/`；生产仍由 Go 单进程托管，不引入独立前端服务。
 
 ## TypeScript 与 Vue
 
