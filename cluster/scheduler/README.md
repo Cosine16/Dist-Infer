@@ -22,7 +22,7 @@ $go = "D:\workspace\exp-AIoT-rk3566\.cache\go1.27.4\go\bin\go.exe"
 & $go run ./cmd/scheduler -config ./config.example.json
 ```
 
-Open `http://127.0.0.1:8080/` for the embedded single-instance monitor. No separate frontend server or package installation is required.
+Open `http://127.0.0.1:8080/` for the embedded Vue 3 monitor. The built frontend is committed and embedded in the Go binary, so normal Go tests and runs need no separate frontend server or package installation.
 
 Edit a copy of `config.example.json` so `backends[].url` points to the running backend's full chat-completions endpoint. Set each `backend_model` to the model name or alias expected by that backend. The scheduler sends this value only to the backend; it never returns or logs it.
 
@@ -100,13 +100,15 @@ Selection for a queued (or immediate) reservation starts at a per-model round-ro
 
 A connection failure, an execution timeout (including a stalled response body), or an incomplete transport-level read suspends the dispatched instance: it receives no further requests until a health check started after the failure succeeds. A probe that began before the failure is stale and cannot mark the instance healthy. Backend HTTP 4xx/5xx responses, chat redirects, and caller cancellation or deadlines leave availability unchanged; a caller-imposed deadline still produces the established 504 `backend_timeout` response. Health polling runs only under the process lifecycle: it starts with the server and is canceled and awaited when the server stops.
 
-## Single-instance monitor
+## Browser monitor
 
-The scheduler serves the browser page at `GET /`, its module at `GET /monitor.mjs`, and a read-only snapshot at `GET /api/v1/monitor/status`. Monitor endpoints reject query parameters and methods other than GET.
+The scheduler serves the Vue 3 + TypeScript browser page at `GET /`, its built assets below `GET /assets/`, and a read-only snapshot at `GET /api/v1/monitor/status`. Monitor endpoints reject query parameters and methods other than GET. Unknown routes retain the JSON 404 contract; there is no SPA fallback.
 
 The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at`, `refresh_interval_ms`, a configuration summary containing only public model IDs and their count, and `backend_instances`: one sparse entry per configured inference instance with its public `instance_id` and current `available` flag, in configured order. `alive` means the status API responded; `ready` means configuration loaded, the HTTP service accepts requests, and shutdown drain has not begun — once drain starts, `ready` is false while the process can still respond. Neither value asserts inference-backend or model health; per-instance `available` reflects the health gate at observation time. Backend URLs, health paths, and backend model names are not exposed.
 
-The page refreshes at the configured interval and aborts a status request after one interval so a hung request cannot block later refreshes. It uses its own last-successful reception time rather than the board clock: after three intervals without a successful snapshot it displays `状态过期`, and a failed or timed-out request displays `监视中断 / 未知`. In both cases the last successful snapshot remains explicitly labelled instead of being presented as current.
+The page shows scheduler process/readiness state separately from each backend instance's availability. It refreshes at the configured interval, offers a manual refresh, and aborts a status request after one interval so a hung request cannot block later refreshes. It uses its own last-successful reception time rather than the board clock: after three intervals without a successful snapshot it displays `状态过期`, and a failed or timed-out request displays `监视中断 / 未知`. In both cases the last successful snapshot remains explicitly labelled instead of being presented as current.
+
+Frontend source lives in `internal/scheduler/web`. For UI development, start the scheduler and run `npm ci && npm run dev` in that directory; Vite serves the development page and proxies `/api` to `127.0.0.1:8080`. After frontend changes, run `npm run typecheck`, `npm test`, and `npm run build`, then include the synchronized `dist` output with the source changes. Go embeds this committed output, so production still runs as one process.
 
 ## Supported inference request contract
 
@@ -155,15 +157,20 @@ SIGINT (Ctrl+C on every platform, including Windows console events) and SIGTERM 
 ## Verification and cross-build
 
 ```sh
+cd internal/scheduler/web
+npm ci
+npm run typecheck
+npm test
+npm run build
+cd ../../..
 go test ./...
 go test -race ./...
 go vet ./...
-node --test internal/scheduler/monitor.test.mjs
 go build ./cmd/scheduler
 GOOS=linux GOARCH=arm64 go build -o scheduler-linux-arm64 ./cmd/scheduler
 ```
 
-Go tests use local `httptest` HTTP backends and cover mapping, strict request rejection, response/log sanitization, body and execution bounds, backend errors, connection failure, redirects, single dispatch, health gating and recovery, demotion on transport failure and timeout, stale-probe handling, strict legacy/canonical configuration, and monitor HTTP contracts. Queue and capacity behavior is covered through public handler responses and observed backend HTTP requests: FIFO order from decoded request bodies, round robin across instances, per-instance capacity shared across models, independent instances, 429 `queue_full` and 503 `queue_timeout` bodies, dispatch on health recovery, queued and assigned cancellation, cancel-versus-reserve exactly-once, capacity release after backend errors, slot release before a blocked client write, and graceful drain waking queued waiters. Browser tests use Node's built-in test runner with injected fetch, clock, and timer boundaries to cover rendering, automatic refresh, stale snapshots, and monitoring-channel failure. Cross-building is not device or live-backend validation.
+Go tests use local `httptest` HTTP backends and cover mapping, strict request rejection, response/log sanitization, body and execution bounds, backend errors, connection failure, redirects, single dispatch, health gating and recovery, demotion on transport failure and timeout, stale-probe handling, strict legacy/canonical configuration, and monitor HTTP contracts. Queue and capacity behavior is covered through public handler responses and observed backend HTTP requests: FIFO order from decoded request bodies, round robin across instances, per-instance capacity shared across models, independent instances, 429 `queue_full` and 503 `queue_timeout` bodies, dispatch on health recovery, queued and assigned cancellation, cancel-versus-reserve exactly-once, capacity release after backend errors, slot release before a blocked client write, and graceful drain waking queued waiters. Frontend tests use Vitest with injected fetch, clock, and timer boundaries plus Vue component tests in jsdom. They cover rendering, automatic and manual refresh, stale snapshots, monitoring-channel failure, recovery, and lifecycle cleanup; jsdom is not a real-browser E2E. Cross-building is not device or live-backend validation.
 
 ## Board acceptance status
 

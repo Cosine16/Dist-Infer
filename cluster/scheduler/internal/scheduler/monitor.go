@@ -1,8 +1,9 @@
 package scheduler
 
 import (
-	_ "embed"
+	"embed"
 	"html/template"
+	"io/fs"
 	"net/http"
 	"sort"
 	"time"
@@ -11,13 +12,20 @@ import (
 )
 
 var (
-	//go:embed monitor.html
-	monitorPage string
-	//go:embed monitor.mjs
-	monitorScript string
+	//go:embed web/dist/index.html web/dist/assets
+	monitorFiles embed.FS
 
-	monitorPageTemplate = template.Must(template.New("monitor").Parse(monitorPage))
+	monitorPageTemplate = template.Must(template.ParseFS(monitorFiles, "web/dist/index.html"))
+	monitorAssets       = http.StripPrefix("/assets/", http.FileServer(http.FS(monitorAssetFS())))
 )
+
+func monitorAssetFS() fs.FS {
+	assets, err := fs.Sub(monitorFiles, "web/dist/assets")
+	if err != nil {
+		panic(err)
+	}
+	return assets
+}
 
 type monitorHandler struct {
 	instanceID      string
@@ -95,14 +103,13 @@ func (h monitorHandler) servePage(w http.ResponseWriter, r *http.Request) {
 	_ = monitorPageTemplate.Execute(w, h.refreshInterval.Milliseconds())
 }
 
-func (h monitorHandler) serveScript(w http.ResponseWriter, r *http.Request) {
+func (h monitorHandler) serveAsset(w http.ResponseWriter, r *http.Request) {
 	if !allowMonitorRead(w, r) {
 		return
 	}
-	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(monitorScript))
+	monitorAssets.ServeHTTP(w, r)
 }
 
 func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {

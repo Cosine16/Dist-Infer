@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -177,27 +178,75 @@ func TestMonitorPageServed(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("page response = %d, Content-Type = %q", response.Code, response.Header().Get("Content-Type"))
 	}
+	page := response.Body.String()
 	for _, expected := range []string{
 		`lang="zh-CN"`,
-		`data-monitor`,
 		`data-refresh-interval-ms="250"`,
-		`data-field="state"`,
-		`data-field="notice"`,
-		`data-field="last-success"`,
-		`type="module" src="/monitor.mjs"`,
+		`type="module"`,
 	} {
-		if !strings.Contains(response.Body.String(), expected) {
-			t.Errorf("page missing %q: %s", expected, response.Body.String())
+		if !strings.Contains(page, expected) {
+			t.Errorf("page missing %q: %s", expected, page)
 		}
+	}
+
+	assetPattern := regexp.MustCompile(`(?:src|href)="(/assets/[^"]+)"`)
+	matches := assetPattern.FindAllStringSubmatch(page, -1)
+	if len(matches) == 0 {
+		t.Fatalf("page has no built assets: %s", page)
+	}
+	scriptFound := false
+	for _, match := range matches {
+		request = httptest.NewRequest(http.MethodGet, match[1], nil)
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Errorf("asset %s response = %d, body = %s", match[1], response.Code, response.Body.String())
+			continue
+		}
+		if response.Header().Get("X-Content-Type-Options") != "nosniff" || response.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("asset %s headers = %v", match[1], response.Header())
+		}
+		if strings.HasSuffix(match[1], ".js") {
+			scriptFound = true
+			contentType := response.Header().Get("Content-Type")
+			if !strings.HasPrefix(contentType, "text/javascript") && !strings.HasPrefix(contentType, "application/javascript") {
+				t.Errorf("script Content-Type = %q", contentType)
+			}
+		}
+	}
+	if !scriptFound {
+		t.Errorf("page has no JavaScript asset: %s", page)
 	}
 
 	request = httptest.NewRequest(http.MethodGet, "/monitor.mjs", nil)
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/javascript") {
-		t.Errorf("script response = %d, Content-Type = %q", response.Code, response.Header().Get("Content-Type"))
+	if response.Code != http.StatusNotFound {
+		t.Errorf("legacy script response = %d, body = %s", response.Code, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), "startMonitor") {
-		t.Errorf("script does not contain monitor entry point")
+}
+
+func TestMonitorAssetsAreReadOnly(t *testing.T) {
+	handler := newTestHandler(testConfig("http://127.0.0.1:8081/v1/chat/completions"), io.Discard)
+
+	request := httptest.NewRequest(http.MethodPost, "/assets/app.js", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != http.MethodGet {
+		t.Errorf("POST response = %d, Allow = %q", response.Code, response.Header().Get("Allow"))
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/assets/app.js?version=1", nil)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Errorf("query response = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Errorf("missing asset response = %d, body = %s", response.Code, response.Body.String())
 	}
 }

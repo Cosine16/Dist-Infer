@@ -22,3 +22,6 @@ compile_commands.json
 *.p12
 hotspot.psk
 known_hosts
+
+# Frontend dependencies
+node_modules/

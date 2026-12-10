@@ -22,8 +22,8 @@
 | 请求与响应 | 严格白名单、可选值三态、后端响应重建与脱敏 | request、response |
 | 后端执行 | 超时、取消、单次执行、后端错误分类和大小上限 | inference |
 | 调度状态 | 实例健康、容量与每模型等待队列的单一锁内状态；保留、释放、降级与选择下一个请求彼此原子 | internal/scheduler 的 state |
-| 监视快照 | 实例身份、存活/接入、公开模型摘要、页面与脚本嵌入 | monitor Go 代码 |
-| 浏览器监视器 | 周期刷新、超时中止、过期/失败状态、最后成功快照 | monitor ES module 与公开 Node 测试 |
+| 监视快照与静态托管 | 实例身份、存活/接入、公开模型与后端可用性摘要、Vue 构建产物嵌入 | monitor Go 代码与 `web/dist` |
+| 浏览器监视器 | Vue 3 面板、周期/手动刷新、超时中止、过期/失败状态、最后成功快照 | `internal/scheduler/web/src` 与公开 Vitest 测试 |
 
 源码位于 [cluster/scheduler](../../cluster/scheduler/)。内部包不是稳定的外部 Go SDK；优先通过 HTTP 合同和公开测试理解行为。
 
@@ -58,11 +58,13 @@ curl http://127.0.0.1:8080/api/v1/monitor/status
 
 - `alive` 表示状态 API 能响应；`ready` 表示配置已加载且 HTTP 服务可接受请求。
 - 进程可响应时 `alive` 固定为 true；`ready` 在可响应且未开始关闭排空时为 true，排空开始后为 false。进程不响应时，浏览器显示监视中断，而不是收到一个神奇的 `alive:false`。
+- Vue 页面、公开模型和后端实例可用性分别渲染；后端不可用不会改写调度器进程的存活/接入含义。
 - 页面刷新周期由嵌入 HTML 的当前配置提供，快照中的同名字段用于公开描述，不是动态重配置通道。
 - 浏览器用本地最后成功接收时间判断过期；服务端 `observed_at` 用于展示快照时间，避免板卡与浏览器时钟偏差影响新鲜度。
 - 防重叠闸门锁保证同一时间只有一轮刷新；超时竞速与 abort 共同防止挂起请求永久阻塞后续刷新。
 - 监视失败优先于过期；恢复成功前，不会因为等待更久而把失败覆盖成普通过期。
 - 控制器的首次完成 Promise 与快照的 `ready` 布尔值不是同一概念；停止周期定时器也不等于完整中止所有进行中工作。
+- 前端源码和测试位于 `internal/scheduler/web/src`，生产构建由 Go 从已提交的 `web/dist` 嵌入；前端变更后必须重新构建并同步产物。
 
 ## 6. 最小接手路线
 
@@ -79,20 +81,24 @@ go test ./internal/scheduler -run '^TestMonitorStatus$'
 ## 7. 验证入口
 
 ```sh
-cd cluster/scheduler
+cd cluster/scheduler/internal/scheduler/web
+npm ci
+npm run typecheck
+npm test
+npm run build
+cd ../../..
 go test ./...
 go vet ./...
-node --test internal/scheduler/monitor.test.mjs
 go build ./cmd/scheduler
 GOOS=linux GOARCH=arm64 go build -o scheduler-linux-arm64 ./cmd/scheduler
 ```
 
-环境具备 CGO 和 C 编译器时再运行 `go test -race ./...`；否则记录环境限制。Node 测试验证公开监视入口的状态行为，不是真实浏览器 E2E。修改 HTTP 或监视语义时，必须同步 README、示例配置和公开测试。
+环境具备 CGO 和 C 编译器时再运行 `go test -race ./...`；否则记录环境限制。Vitest 与 jsdom 验证公开监视控制器和 Vue 用户可观察行为，不是真实浏览器 E2E。修改 HTTP 或监视语义时，必须同步 README、示例配置和公开测试。
 
 ## 8. 修改注释时的检查
 
 - Go 导出符号使用官方 Go doc，私有符号只解释非显然契约。
-- 浏览器导出入口用 JSDoc 说明 DOM、注入边界、状态和生命周期。
+- TypeScript 监视控制器导出边界说明注入、状态和生命周期；Vue 模板使用安全文本插值。
 - 注释解释超时、取消、不重试、脱敏和时钟选择的原因，不逐行复述代码。
 - 发现当前行为与文档不一致时先确认事实；需要改变行为的修复另立提交。
 

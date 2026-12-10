@@ -1,5 +1,5 @@
 // Package scheduler exposes the supported OpenAI-compatible inference endpoint
-// and the embedded single-instance monitor HTTP endpoints.
+// and the embedded Vue monitor HTTP endpoints.
 package scheduler
 
 import (
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -85,8 +86,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.monitor.servePage(writer, r)
 		return
 	}
-	if r.URL.Path == "/monitor.mjs" {
-		h.monitor.serveScript(writer, r)
+	if strings.HasPrefix(r.URL.Path, "/assets/") {
+		h.monitor.serveAsset(writer, r)
 		return
 	}
 
