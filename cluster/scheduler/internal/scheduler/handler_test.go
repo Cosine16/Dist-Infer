@@ -47,7 +47,9 @@ func newTestHandler(cfg config.Config, logs io.Writer) http.Handler {
 	// through a health-only fake transport, so existing HTTP assertions (such
 	// as backend call counts) observe chat dispatches only.
 	checker.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+		header := make(http.Header)
+		header.Set("Content-Type", "application/json")
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(`{"status":"ok"}`))}, nil
 	})
 	checker.checkAll(context.Background())
 	return handler

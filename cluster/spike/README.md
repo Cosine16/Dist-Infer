@@ -1,12 +1,12 @@
 # 本地推理节点实验
 
-这是探索版本：物理设备可以声明多个角色（推流、处理、调度、监控、推理），本实验入口只启动推理服务，尚未实现节点注册或多节点服务调度。scheduler 已有的单实例监视器和维护者阅读路径见 [cluster 维护者指南](../../docs/guides/cluster-maintainer.md)。
+这是探索版本：物理设备可以声明多个角色（推流、处理、调度、监控、推理），本实验入口只启动推理服务，尚未实现节点注册或多节点服务调度。scheduler 监视器和维护者阅读路径见 [cluster 维护者指南](../../docs/guides/cluster-maintainer.md)。
 
-Windows 电脑通过 llama.cpp 启动 Qwen3.5 0.8B Q8_0，绑定板端以太网地址对应的主机地址。运行 `powershell -File cluster/spike/start-inference.ps1`；地址变化时通过 `-ListenAddress` 指定。服务默认端口 8080，无鉴权和 TLS，仅供可信隔离网络实验。停止服务使用 Ctrl+C。
+Windows 电脑通过 llama.cpp 启动 Qwen3.5 0.8B Q8_0。监听地址和端口必须显式提供，脚本不再猜测默认地址。例如，为本机 scheduler 启动独立后端：`powershell -File cluster/spike/start-inference.ps1 -ListenAddress 127.0.0.1 -Port 18081`。然后把 scheduler 的 `backends[].url` 配置为同一来源的 `http://127.0.0.1:18081/v1/chat/completions`；`health_path` 可显式配置为 `/health`。端口只是地址，不证明服务身份。服务无鉴权和 TLS，仅供可信隔离网络实验。停止服务使用 Ctrl+C。
 
 模型及运行程序保存在 `.cache/`，不纳入 Git。模型来源：https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF ，llama.cpp 来源：https://github.com/ggml-org/llama.cpp/releases/tag/b12758 。
 
-板端通过 HTTP 访问 `http://192.168.137.1:8080/v1/chat/completions`，请求体例如：
+板端直连实验应显式选择现场地址和空闲端口，例如 `-ListenAddress 192.168.137.1 -Port 8080`，然后通过 HTTP 访问 `http://192.168.137.1:8080/v1/chat/completions`。请求体例如：
 
 ```json
 {"model":"local","messages":[{"role":"user","content":"你好，请用一句话介绍自己。"}],"max_tokens":64}

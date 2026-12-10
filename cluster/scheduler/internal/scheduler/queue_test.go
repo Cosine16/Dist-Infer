@@ -115,7 +115,9 @@ func performMonitorStatus(t *testing.T, handler http.Handler) monitorStatus {
 func healthOnlyServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"status":"ok"}`)
 	}))
 	t.Cleanup(server.Close)
 	return server

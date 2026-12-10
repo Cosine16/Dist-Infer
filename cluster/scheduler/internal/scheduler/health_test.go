@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -53,10 +54,13 @@ func newHealthBackend(t *testing.T) *healthBackend {
 			if hook := backend.beforeHealthHook(); hook != nil {
 				hook()
 			}
-			w.WriteHeader(int(backend.healthStatus.Load()))
 			if body := backend.healthBodyHandler(); body != nil {
 				body(w, r)
+				return
 			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(int(backend.healthStatus.Load()))
+			_, _ = io.WriteString(w, `{"status":"ok"}`)
 			return
 		}
 		backend.chatCalls.Add(1)
@@ -291,6 +295,52 @@ func TestUnavailableModelResponsesAreSanitized(t *testing.T) {
 	}
 }
 
+func TestHealthCheckRejectsBurpStyleHTMLSuccess(t *testing.T) {
+	const privateBody = "burp-private-response"
+	backend := newHealthBackend(t)
+	backend.setHealthBody(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "<html><body>"+privateBody+"</body></html>")
+	})
+	cfg := healthTestConfig(time.Second,
+		[]config.Instance{backend.instance("local-llm")},
+		singleModel(config.ModelBackend{InstanceID: "local-llm", BackendModel: backendModel}))
+	var logs strings.Builder
+	handler, checker := newHealthHandler(cfg, &logs)
+
+	checker.checkAll(context.Background())
+	if checker.available("local-llm") {
+		t.Fatal("HTML endpoint reported available without a llama.cpp health identity")
+	}
+
+	statusRequest := httptest.NewRequest(http.MethodGet, "/api/v1/monitor/status", nil)
+	statusResponse := httptest.NewRecorder()
+	handler.ServeHTTP(statusResponse, statusRequest)
+	var snapshot struct {
+		BackendInstances []struct {
+			Available bool `json:"available"`
+		} `json:"backend_instances"`
+	}
+	if err := json.Unmarshal(statusResponse.Body.Bytes(), &snapshot); err != nil {
+		t.Fatalf("decode monitor status: %v", err)
+	}
+	if len(snapshot.BackendInstances) != 1 || snapshot.BackendInstances[0].Available {
+		t.Errorf("monitor backend_instances = %#v, want unavailable", snapshot.BackendInstances)
+	}
+	if strings.Contains(statusResponse.Body.String(), privateBody) || strings.Contains(logs.String(), privateBody) {
+		t.Error("health response body escaped into the monitor snapshot or logs")
+	}
+
+	response := performRequest(handler, validRequestBody)
+	if response.Code != http.StatusServiceUnavailable || responseErrorType(t, response.Body.Bytes()) != "queue_timeout" {
+		t.Errorf("dispatch response = %d %s, want unavailable", response.Code, response.Body.String())
+	}
+	if backend.chatCalls.Load() != 0 {
+		t.Errorf("chat calls = %d, want no dispatch to an HTML endpoint", backend.chatCalls.Load())
+	}
+}
+
 func TestHealthCheckFailureAndRecoveryGatesDispatch(t *testing.T) {
 	backend := newHealthBackend(t)
 	cfg := healthTestConfig(time.Second,
@@ -442,18 +492,80 @@ func TestAtMostOneConcurrentProbePerInstance(t *testing.T) {
 	}
 }
 
-func TestHealthObservationCompletesOnResponseHeaders(t *testing.T) {
+func TestHealthCheckRejectsInvalidReadyResponses(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+	}{
+		{name: "empty 200", status: http.StatusOK, contentType: "application/json"},
+		{name: "empty 204", status: http.StatusNoContent, contentType: "application/json"},
+		{name: "invalid JSON", status: http.StatusOK, contentType: "application/json", body: `{"status":`},
+		{name: "missing status", status: http.StatusOK, contentType: "application/json", body: `{"ready":true}`},
+		{name: "loading model", status: http.StatusOK, contentType: "application/json", body: `{"status":"loading model"}`},
+		{name: "non-string status", status: http.StatusOK, contentType: "application/json", body: `{"status":200}`},
+		{name: "wrong-case status key", status: http.StatusOK, contentType: "application/json", body: `{"Status":"ok"}`},
+		{name: "non-JSON media type", status: http.StatusOK, contentType: "text/plain", body: `{"status":"ok"}`},
+		{name: "oversized response", status: http.StatusOK, contentType: "application/json", body: `{"status":"ok"}` + strings.Repeat(" ", 64<<10)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			backend := newHealthBackend(t)
+			backend.setHealthBody(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", test.contentType)
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+			})
+			cfg := healthTestConfig(time.Second,
+				[]config.Instance{backend.instance("gpu-a")},
+				singleModel(config.ModelBackend{InstanceID: "gpu-a", BackendModel: backendModel}))
+			_, checker := newHealthHandler(cfg, io.Discard)
+
+			checker.checkAll(context.Background())
+			if checker.available("gpu-a") {
+				t.Error("invalid ready response reported the instance available")
+			}
+		})
+	}
+}
+
+func TestHealthCheckAcceptsReadyJSONWithCharsetAndExtraFields(t *testing.T) {
+	backend := newHealthBackend(t)
+	backend.setHealthBody(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "\n {\"status\":\"ok\",\"detail\":\"ready\"} \n")
+	})
+	cfg := healthTestConfig(time.Second,
+		[]config.Instance{backend.instance("gpu-a")},
+		singleModel(config.ModelBackend{InstanceID: "gpu-a", BackendModel: backendModel}))
+	handler, checker := newHealthHandler(cfg, io.Discard)
+
+	checker.checkAll(context.Background())
+	if !checker.available("gpu-a") {
+		t.Fatal("valid llama.cpp ready response was rejected")
+	}
+	if response := performRequest(handler, validRequestBody); response.Code != http.StatusOK {
+		t.Fatalf("dispatch after valid ready response = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestHealthObservationTimeoutIncludesResponseBody(t *testing.T) {
 	backend := newHealthBackend(t)
 	releaseBody := newTestGate(t)
-	backend.setHealthBody(func(w http.ResponseWriter, r *http.Request) {
+	headersFlushed := make(chan struct{})
+	backend.setHealthBody(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush() // push the 200 headers before the body stalls
+		close(headersFlushed)
 		releaseBody.wait()
 	})
 	cfg := healthTestConfig(time.Second,
 		[]config.Instance{backend.instance("gpu-a")},
 		singleModel(config.ModelBackend{InstanceID: "gpu-a", BackendModel: backendModel}))
-	// A generous timeout proves the stalled body does not consume it.
-	cfg.HealthCheckTimeout.Duration = time.Hour
+	cfg.HealthCheckTimeout.Duration = 25 * time.Millisecond
 	handler, checker := newHealthHandler(cfg, io.Discard)
 
 	probeDone := make(chan struct{})
@@ -462,15 +574,20 @@ func TestHealthObservationCompletesOnResponseHeaders(t *testing.T) {
 		checker.checkAll(context.Background())
 	}()
 	select {
+	case <-headersFlushed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("health probe did not receive the flushed response headers")
+	}
+	select {
 	case <-probeDone:
 	case <-time.After(3 * time.Second):
-		t.Fatal("health observation waited for the stalled response body")
+		t.Fatal("health probe remained blocked after the body timeout")
 	}
-	if !checker.available("gpu-a") {
-		t.Fatal("instance unavailable after a 2xx header observation")
+	if checker.available("gpu-a") {
+		t.Fatal("instance available after the health response body stalled")
 	}
-	if response := performRequest(handler, validRequestBody); response.Code != http.StatusOK {
-		t.Fatalf("dispatch after header-only health observation = %d %s", response.Code, response.Body.String())
+	if response := performRequest(handler, validRequestBody); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("dispatch after body timeout = %d %s, want 503", response.Code, response.Body.String())
 	}
 }
 

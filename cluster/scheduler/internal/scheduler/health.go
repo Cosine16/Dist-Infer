@@ -2,12 +2,17 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"mime"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
 )
+
+const maxHealthResponseBodyBytes = 64 << 10
 
 // HealthChecker owns the network side of health probing: one bounded GET per
 // instance per round. Availability records live in the DispatchState bound by
@@ -99,11 +104,11 @@ func (c *HealthChecker) probe(ctx context.Context, instance *instanceState) {
 	c.state.completeProbe(instance, started, healthy)
 }
 
-// check performs one bounded GET and treats only a 2xx status as healthy.
-// The observation completes on the response headers and the body is closed
-// unread: a stalled payload must not consume the health timeout or delay
-// recovery. Redirects are not followed, so a redirecting endpoint is
-// unhealthy.
+// check performs one bounded GET and accepts only llama.cpp's ready identity:
+// a 2xx application/json response whose status field is exactly "ok". Reading
+// the bounded body is part of the probe timeout, preventing an unrelated HTTP
+// service or a stalled response from becoming available. Redirects are not
+// followed, so a redirecting endpoint is unhealthy.
 func (c *HealthChecker) check(ctx context.Context, healthURL string) bool {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -116,5 +121,26 @@ func (c *HealthChecker) check(ctx context.Context, healthURL string) bool {
 		return false
 	}
 	defer response.Body.Close()
-	return response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return false
+	}
+	// Read one extra byte to distinguish an oversized response from an exact fit.
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxHealthResponseBodyBytes+1))
+	if err != nil || len(body) > maxHealthResponseBodyBytes {
+		return false
+	}
+	var health map[string]json.RawMessage
+	if err := json.Unmarshal(body, &health); err != nil {
+		return false
+	}
+	statusJSON, exists := health["status"]
+	if !exists {
+		return false
+	}
+	var status string
+	return json.Unmarshal(statusJSON, &status) == nil && status == "ok"
 }
