@@ -187,7 +187,7 @@ Go tests use local `httptest` HTTP backends and cover mapping, strict request re
 
 #8 tracks the multi-backend run on this exact revision.
 
-Current verified single-backend baseline (2026-12-09 22:48 CST, revision cc50a35): the RK3566 board completed one alpha dispatch at 2204 ms over eth0 with HTTP 200 against the Windows Qwen3.5 0.8B Q8_0 backend. See [#8 evidence](https://github.com/Cosine16/Inblank-AgentBuilder/issues/8#issuecomment-7554913694).
+Current verified single-backend baseline (2026-12-09 22:48 CST, revision cc50a35): the RK3566 board completed one alpha dispatch at 2204 ms over eth0 with HTTP 200 against the Windows Qwen3.5 0.8B Q8_0 backend. See [#8 evidence](https://github.com/Cosine16/Dist-Infer/issues/8#issuecomment-7554913694).
 
 Historical single-backend evidence (2026-12-06, board-to-PC): before this work, a scheduler on the trusted field Ethernet (`:18180`) completed one dispatch against an isolated llama.cpp loopback (`:18181`) on the PC, public model `qwen3.5-0.8b-q8`, status 200, `dispatched: true`, execution 5685 ms per the local 18:05:58 CST log. Only the two started PIDs were cleaned up. This predates bounded queues and multi-backend scheduling.
 

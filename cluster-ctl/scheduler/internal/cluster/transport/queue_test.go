@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/cluster/scheduler"
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 )
 
 // loadTestConfig drives configuration through config.Load so queue tests

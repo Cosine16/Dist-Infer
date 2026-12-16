@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 )
 
 // Rejection describes a request that was not dispatched.

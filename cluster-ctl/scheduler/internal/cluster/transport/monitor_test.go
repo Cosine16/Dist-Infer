@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 )
 
 func TestMonitorStatus(t *testing.T) {

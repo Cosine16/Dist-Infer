@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/cluster/scheduler"
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/cluster/transport"
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/node/runtime"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/transport"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/node/runtime"
 )
 
 const (

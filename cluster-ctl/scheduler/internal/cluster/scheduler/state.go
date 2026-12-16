@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 )
 
 // DispatchState owns the synchronized runtime view of every configured

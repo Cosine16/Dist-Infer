@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/cluster/scheduler"
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/config"
-	"github.com/Cosine16/Inblank-AgentBuilder/cluster/scheduler/internal/node/runtime"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/node/runtime"
 )
 
 // healthBackend is a loopback test double whose health endpoint is controlled
