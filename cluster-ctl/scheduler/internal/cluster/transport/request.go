@@ -15,7 +15,7 @@ import (
 
 // optional distinguishes an absent field, an explicit null, and a present value.
 // A plain pointer cannot preserve all three states: validation rejects null while
-// forBackend still forwards present zero values such as temperature=0.
+// toChatRequest still forwards present zero values such as temperature=0.
 type optional[T any] struct {
 	value T
 	set   bool
@@ -113,10 +113,10 @@ func (r chatRequest) validate() error {
 	return nil
 }
 
-// forBackend includes only options that were present in the validated request.
+// toChatRequest includes only options that were present in the validated request.
 // Omitted options remain absent; present zero values are intentionally forwarded.
-func (r chatRequest) forBackend(model string) runtime.ChatRequest {
-	request := runtime.ChatRequest{Model: model, Messages: r.Messages}
+func (r chatRequest) toChatRequest() runtime.ChatRequest {
+	request := runtime.ChatRequest{Model: r.Model, Messages: r.Messages}
 	if r.MaxTokens.set {
 		value := r.MaxTokens.value
 		request.MaxTokens = &value

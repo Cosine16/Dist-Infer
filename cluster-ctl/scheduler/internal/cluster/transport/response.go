@@ -3,6 +3,8 @@ package transport
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/inference"
 )
 
 type errorResponse struct {
@@ -23,4 +25,25 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 func writeError(w http.ResponseWriter, status int, kind, message string) {
 	writeJSON(w, status, errorResponse{Error: apiError{Message: message, Type: kind}})
+}
+
+func writeChatResult(writer http.ResponseWriter, result inference.Result) {
+	if rejected := result.Rejected; rejected != nil {
+		status := http.StatusServiceUnavailable
+		switch rejected.Kind {
+		case "model_not_found":
+			status = http.StatusNotFound
+		case "queue_full":
+			status = http.StatusTooManyRequests
+		case "backend_unavailable":
+			status = http.StatusBadGateway
+		}
+		writeError(writer, status, rejected.Kind, rejected.Message)
+		return
+	}
+	if failed := result.Failed; failed != nil {
+		writeError(writer, failed.Status, failed.Kind, failed.Message)
+		return
+	}
+	writeJSON(writer, http.StatusOK, result.Completion)
 }
