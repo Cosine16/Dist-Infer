@@ -11,3 +11,6 @@
 *.p12
 hotspot.psk
 known_hosts
+
+# Local inference tools and GGUF model cache
+/.cache/
