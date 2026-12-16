@@ -250,3 +250,26 @@ func TestMonitorAssetsAreReadOnly(t *testing.T) {
 		t.Errorf("missing asset response = %d, body = %s", response.Code, response.Body.String())
 	}
 }
+
+func TestMonitorProbeHistoryAndRecovery(t *testing.T) {
+	backend := newHealthBackend(t)
+	cfg := healthTestConfig(time.Second, []config.Instance{backend.instance("gpu-a")},
+		singleModel(config.ModelBackend{InstanceID: "gpu-a", BackendModel: "private-model"}))
+	handler, checker := newHealthHandler(cfg, io.Discard)
+	for i := 0; i < 25; i++ {
+		checker.ProbeOnce(context.Background())
+	}
+	backend.healthStatus.Store(http.StatusServiceUnavailable)
+	checker.ProbeOnce(context.Background())
+	checker.ProbeOnce(context.Background())
+	backend.healthStatus.Store(http.StatusOK)
+	checker.ProbeOnce(context.Background())
+	snapshot := performMonitorStatus(t, handler)
+	node := snapshot.BackendInstances[0]
+	if len(node.Probes) != 24 || node.Probes[22].OK || !node.Probes[23].OK || !node.Available || node.Probing {
+		t.Fatalf("unexpected heartbeat history: %+v", node)
+	}
+	if len(snapshot.Events) != 3 || snapshot.Events[1].Kind != "probe_failed" || snapshot.Events[2].Kind != "available" {
+		t.Fatalf("expected only transitions: %+v", snapshot.Events)
+	}
+}

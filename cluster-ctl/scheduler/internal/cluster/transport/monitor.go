@@ -29,13 +29,14 @@ func monitorAssetFS() fs.FS {
 }
 
 type monitorHandler struct {
+	probeInterval   time.Duration
 	instanceID      string
 	refreshInterval time.Duration
 	modelIDs        []string
 	state           *scheduler.DispatchState
 }
 
-// monitorStatus reports scheduler process observation plus sparse per-instance
+// monitorStatus reports scheduler process observation plus per-instance
 // backend availability. Alive means this status API responded. Ready means
 // configuration loaded, the HTTP service accepts requests, and shutdown drain
 // has not begun; neither value asserts inference-backend health. ObservedAt is
@@ -43,21 +44,13 @@ type monitorHandler struct {
 // freshness. RefreshIntervalMS comes from static configuration and changes
 // only after a restart.
 type monitorStatus struct {
-	InstanceID        string                   `json:"instance_id"`
-	Alive             bool                     `json:"alive"`
-	Ready             bool                     `json:"ready"`
-	ObservedAt        time.Time                `json:"observed_at"`
-	RefreshIntervalMS int64                    `json:"refresh_interval_ms"`
-	Configuration     monitorConfiguration     `json:"configuration"`
-	BackendInstances  []monitorBackendInstance `json:"backend_instances"`
-}
+	scheduler.Observation
+	ProbeIntervalMS int64  `json:"probe_interval_ms"`
+	InstanceID      string `json:"instance_id"`
+	Alive           bool   `json:"alive"`
 
-// monitorBackendInstance is the sparse public view of one configured
-// inference instance: its safe label and current health-gate availability.
-// Endpoint URLs and health paths must never enter this snapshot.
-type monitorBackendInstance struct {
-	InstanceID string `json:"instance_id"`
-	Available  bool   `json:"available"`
+	RefreshIntervalMS int64                `json:"refresh_interval_ms"`
+	Configuration     monitorConfiguration `json:"configuration"`
 }
 
 // monitorConfiguration deliberately contains only public model IDs and their count;
@@ -74,6 +67,7 @@ func newMonitorHandler(cfg config.Config, state *scheduler.DispatchState) monito
 	}
 	sort.Strings(modelIDs)
 	return monitorHandler{
+		probeInterval:   cfg.HealthCheckInterval.Duration,
 		instanceID:      cfg.Monitor.InstanceID,
 		refreshInterval: cfg.Monitor.RefreshInterval.Duration,
 		modelIDs:        modelIDs,
@@ -120,21 +114,16 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// Health and readiness come from one dispatch-state observation, so the
 	// snapshot is coherent: instances report in configured order and readiness
 	// flips to false once shutdown drain begins.
-	snapshot, draining := h.state.Snapshot()
-	instances := make([]monitorBackendInstance, 0, len(snapshot))
-	for _, instance := range snapshot {
-		instances = append(instances, monitorBackendInstance{InstanceID: instance.InstanceID, Available: instance.Available})
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, monitorStatus{
-		InstanceID:        h.instanceID,
-		Alive:             true,
-		Ready:             !draining,
-		ObservedAt:        time.Now().UTC(),
+		Observation: h.state.Observe(), ProbeIntervalMS: h.probeInterval.Milliseconds(),
+		InstanceID: h.instanceID,
+		Alive:      true,
+
 		RefreshIntervalMS: h.refreshInterval.Milliseconds(),
 		Configuration: monitorConfiguration{
 			ModelCount: len(h.modelIDs),
 			ModelIDs:   h.modelIDs,
 		},
-		BackendInstances: instances,
 	})
 }

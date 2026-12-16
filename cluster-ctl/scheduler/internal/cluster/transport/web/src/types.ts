@@ -1,6 +1,24 @@
+export interface Job {
+  id: string;
+  model: string;
+  started: string;
+}
+
+export interface MonitorEvent {
+  at: string;
+  instance: string;
+  kind: string;
+  id: string;
+  model: string;
+}
+
 export interface MonitorBackendInstance {
   instance_id: string;
   available: boolean;
+  capacity: number;
+  probing: boolean;
+  probes: { at: string; ok: boolean }[];
+  jobs: Job[];
 }
 
 export interface MonitorConfiguration {
@@ -14,6 +32,9 @@ export interface MonitorStatus {
   ready: boolean;
   observed_at: string;
   refresh_interval_ms: number;
+  events: MonitorEvent[];
+  waiting: Record<string, number>;
+  probe_interval_ms: number;
   configuration: MonitorConfiguration;
   backend_instances: MonitorBackendInstance[];
 }

@@ -3,6 +3,7 @@ package scheduler
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ type DispatchState struct {
 	byID      map[string]*instanceState
 	queues    map[string]*modelQueueState
 	draining  bool
+	events    []Event
 }
 
 // instanceState is the runtime record of one configured instance. Capacity is
@@ -41,6 +43,8 @@ type instanceState struct {
 	healthVersion uint64
 	// probing enforces at most one in-flight check per instance.
 	probing bool
+	probes  []Probe
+	jobs    []Job
 }
 
 // modelQueueState is the FIFO waiting queue of one public model. Entries are
@@ -276,13 +280,18 @@ func (d *DispatchState) reserveLocked(queue *modelQueueState) *lease {
 // executor's failure decision), and then offers freed capacity to waiting
 // requests. Demotion and the next selection happen under the same mutex, so a
 // demoted instance is never picked by the dispatch that follows.
-func (d *DispatchState) release(reserved *lease, demote bool) {
+func (d *DispatchState) release(reserved *lease, demote bool, event Event) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	instance := reserved.instance
 	if demote {
 		instance.available = false
 		instance.healthVersion++
+	}
+	instance.jobs = slices.DeleteFunc(instance.jobs, func(j Job) bool { return j.ID == event.ID })
+	d.recordLocked(event)
+	if demote {
+		d.recordLocked(Event{Instance: instance.id, Kind: "demoted"})
 	}
 	instance.inFlight--
 	d.dispatchAllLocked()
@@ -366,20 +375,6 @@ func (d *DispatchState) available(instanceID string) bool {
 	return instance != nil && instance.available
 }
 
-// Snapshot returns the monitor's coherent view under one lock:
-// per-instance availability in configured order plus the draining flag, so
-// readiness and health in one status response never describe different
-// moments.
-func (d *DispatchState) Snapshot() ([]InstanceStatus, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	snapshots := make([]InstanceStatus, 0, len(d.instances))
-	for _, instance := range d.instances {
-		snapshots = append(snapshots, InstanceStatus{InstanceID: instance.id, Available: instance.available})
-	}
-	return snapshots, d.draining
-}
-
 // beginProbe marks one instance as being probed and returns the health
 // version the probe started from. It reports false when a probe is already in
 // flight.
@@ -414,12 +409,20 @@ func (d *DispatchState) completeProbe(instance *instanceState, started uint64, h
 		// availability or offer capacity: admission has stopped.
 		return
 	}
+	if len(instance.probes) == 24 {
+		instance.probes = slices.Delete(instance.probes, 0, 1)
+	}
+	instance.probes = append(instance.probes, Probe{At: time.Now().UTC(), OK: healthy})
 	if healthy {
 		if instance.healthVersion == started && !instance.available {
 			instance.available = true
+			d.recordLocked(Event{Instance: instance.id, Kind: "available"})
 			d.dispatchAllLocked()
 		}
 		return
+	}
+	if instance.available || len(instance.probes) == 1 {
+		d.recordLocked(Event{Instance: instance.id, Kind: "probe_failed"})
 	}
 	instance.available = false
 	instance.healthVersion++

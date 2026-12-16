@@ -1,138 +1,102 @@
 <script setup lang="ts">
-import { computed, onUnmounted } from "vue";
-
+import { computed, onUnmounted, ref } from "vue";
 import { startMonitor } from "./monitor";
+import NodePanel from "./NodePanel.vue";
+import Activity from "./Activity.vue";
+import Icon from "./Icon.vue";
 import "./style.css";
 
-const props = withDefaults(defineProps<{
-  refreshIntervalMs?: number;
-}>(), {
-  refreshIntervalMs: 5000,
-});
-
+const props = withDefaults(defineProps<{ refreshIntervalMs?: number }>(), { refreshIntervalMs: 5000 });
 const monitor = startMonitor({ refreshIntervalMs: props.refreshIntervalMs });
 const state = monitor.state;
 const snapshot = computed(() => state.snapshot);
-
-const badgeText = computed(() => {
-  switch (state.phase) {
-    case "healthy": return "正常";
-    case "unhealthy": return "未就绪";
-    case "stale": return "状态过期";
-    case "unknown": return "监视中断 / 未知";
-    default: return "正在加载";
-  }
-});
-
-const notice = computed(() => {
-  if (state.phase === "unknown") {
-    return snapshot.value
-      ? "监视中断，当前展示最后一次成功快照"
-      : "监视中断，尚未获得状态快照";
-  }
-  if (state.phase === "stale") return "状态过期，当前展示最后一次成功快照";
-  return "";
-});
-
-const availableBackends = computed(() =>
-  snapshot.value?.backend_instances.filter((backend) => backend.available).length ?? 0
-);
-const lastSuccessText = computed(() => {
-  if (state.lastSuccessAt === null) return "尚无成功快照";
-  return new Date(state.lastSuccessAt).toLocaleString("zh-CN", { hour12: false });
-});
-
+const phases = {
+  healthy: "正常", unhealthy: "未就绪", stale: "状态过期",
+  unknown: "监视中断 / 未知", loading: "正在加载",
+};
+const nodes = computed(() => snapshot.value?.backend_instances ?? []);
+const failed = computed(() => nodes.value.filter(n => !n.available));
+const jobs = computed(() => nodes.value.flatMap(n =>
+  n.jobs.map(job => ({ ...job, instance: n.instance_id }))));
+const waiting = computed(() => Object.values(snapshot.value?.waiting ?? {}).reduce((a, b) => a + b, 0));
+const selected = ref("");
+const active = computed(() => nodes.value.find(n => n.instance_id === selected.value) ?? nodes.value[0]);
+const lastSuccess = computed(() => state.lastSuccessAt === null ? "尚无成功快照"
+  : new Date(state.lastSuccessAt).toLocaleString("zh-CN", { hour12: false }));
 onUnmounted(monitor.stop);
 </script>
 
 <template>
-  <main class="monitor-shell" :data-phase="state.phase">
-    <header class="hero">
-      <div>
-        <p class="eyebrow">调度运行状态</p>
+  <main :data-phase="state.phase">
+    <header>
+      <div class="wrap bar">
+        <Icon name="logo" />
+        <b>Dist Infer</b>
         <h1>服务调度监视器</h1>
-        <p class="instance">调度器实例：{{ snapshot?.instance_id ?? "未知" }}</p>
-      </div>
-      <div class="hero-actions">
-        <span class="status-badge" :class="`is-${state.phase}`" role="status" aria-live="polite">
-          {{ badgeText }}
-        </span>
-        <button
-          class="refresh-button"
-          type="button"
-          :disabled="state.refreshing"
-          :aria-busy="state.refreshing"
-          @click="monitor.refresh"
-        >
-          立即刷新
-        </button>
+        <span class="badge" role="status">{{ phases[state.phase] }}</span>
       </div>
     </header>
-
-    <section v-if="notice" class="notice" role="alert">
-      <strong>{{ state.phase === "stale" ? "状态过期" : "监视中断" }}</strong>
-      <span>{{ notice }}</span>
-    </section>
-
-    <section class="summary-grid" aria-label="调度器摘要">
-      <article class="summary-card">
-        <h2>进程存活</h2>
-        <p>{{ snapshot ? (snapshot.alive ? "存活" : "未存活") : "未知" }}</p>
-      </article>
-      <article class="summary-card">
-        <h2>请求接入</h2>
-        <p>{{ snapshot ? (snapshot.ready ? "接受请求" : "暂停接入") : "未知" }}</p>
-      </article>
-      <article class="summary-card">
-        <h2>公开模型数</h2>
-        <p>{{ snapshot ? `${snapshot.configuration.model_count} 个` : "未知" }}</p>
-      </article>
-      <article class="summary-card">
-        <h2>可用后端</h2>
-        <p>{{ snapshot ? `${availableBackends} / ${snapshot.backend_instances.length}` : "未知" }}</p>
-      </article>
-    </section>
-
-    <p v-if="snapshot && (state.phase === 'stale' || state.phase === 'unknown')" class="history-label">
-      以下内容为最后一次成功快照，并非当前实时状态
-    </p>
-
-    <div class="detail-grid">
-      <section class="panel" aria-labelledby="models-heading">
-        <div class="panel-heading">
-          <h2 id="models-heading">公开模型</h2>
-          <span>{{ snapshot?.configuration.model_count ?? 0 }} 个</span>
+    <div class="wrap">
+      <div class="row heading">
+        <h2>集群概览</h2>
+        <small class="auto">每 {{ refreshIntervalMs }} 毫秒自动刷新</small>
+        <button class="primary" :disabled="state.refreshing" :aria-busy="state.refreshing" @click="monitor.refresh">
+          <Icon name="refresh" />立即刷新
+        </button>
+      </div>
+      <div v-if="state.phase === 'unknown' || state.phase === 'stale'" class="warning" role="alert">
+        {{ state.phase === "unknown" ? "监视中断" : "状态过期" }}，{{ snapshot ? "当前展示最后一次成功快照" : "尚未获得状态快照" }}
+        <strong v-if="snapshot"> · 以下内容为最后一次成功快照，并非当前实时状态</strong>
+      </div>
+      <template v-if="snapshot">
+        <section class="metrics box" aria-label="调度器摘要">
+          <div><Icon name="server"/><span>可用后端</span><b>{{ nodes.length - failed.length }} / {{ nodes.length }}</b></div>
+          <div><Icon name="play"/><span>执行中作业</span><b>{{ jobs.length }}</b></div>
+          <div><Icon name="queue"/><span>排队请求</span><b>{{ waiting }}</b></div>
+          <div :class="{ danger: failed.length }"><Icon name="alert"/><span>不可用节点</span><b>{{ failed.length }}</b></div>
+        </section>
+        <div class="grid">
+          <section class="box tree">
+            <div class="row title"><h3>集群节点</h3><small>执行中 / 并发上限</small></div>
+            <div class="root row">
+              <Icon name="logo"/>
+              <div><strong>{{ snapshot.instance_id }}</strong>
+                <small>调度器 · {{ snapshot.alive ? "存活" : "未存活" }} · {{ snapshot.ready ? "接受请求" : "暂停接入" }}</small>
+              </div>
+            </div>
+            <ul v-if="nodes.length" aria-label="后端实例列表">
+              <li v-for="n in nodes" :key="n.instance_id">
+                <button :aria-pressed="n === active" @click="selected = n.instance_id">
+                  <Icon name="server"/>
+                  <strong>{{ n.instance_id }}</strong>
+                  <span class="pill" :class="{ danger: !n.available }">{{ n.available ? "可用" : "不可用" }}</span>
+                  <code>{{ n.jobs.length }} / {{ n.capacity }}</code>
+                </button>
+              </li>
+            </ul>
+            <p v-else class="empty-state">暂无后端实例</p>
+          </section>
+          <NodePanel v-if="active" :node="active" :snapshot="snapshot"/>
         </div>
-        <ul v-if="snapshot && snapshot.configuration.model_ids.length" class="item-list" aria-label="公开模型列表">
-          <li v-for="model in snapshot.configuration.model_ids" :key="model">
-            <span class="model-icon" aria-hidden="true">模</span>
-            <span>{{ model }}</span>
-          </li>
-        </ul>
-        <p v-else class="empty-state">{{ snapshot ? "暂无公开模型" : "尚无状态快照" }}</p>
-      </section>
-
-      <section class="panel" aria-labelledby="backends-heading">
-        <div class="panel-heading">
-          <h2 id="backends-heading">后端实例</h2>
-          <span>后端可用性不影响调度器整体状态</span>
-        </div>
-        <ul v-if="snapshot && snapshot.backend_instances.length" class="item-list" aria-label="后端实例列表">
-          <li v-for="(backend, index) in snapshot.backend_instances" :key="`${backend.instance_id}-${index}`">
-            <span class="backend-id">{{ backend.instance_id }}</span>
-            <span class="availability" :class="backend.available ? 'is-available' : 'is-unavailable'">
-              {{ backend.available ? "可用" : "不可用" }}
-            </span>
-          </li>
-        </ul>
-        <p v-else class="empty-state">{{ snapshot ? "暂无后端实例" : "尚无状态快照" }}</p>
-      </section>
+        <Activity :snapshot="snapshot" :jobs="jobs" :failed="failed"/>
+        <section class="box models">
+          <strong>公开模型数 · {{ snapshot.configuration.model_count }} 个</strong>
+          <ul aria-label="公开模型列表">
+            <li v-for="id in snapshot.configuration.model_ids" :key="id">
+              <span>{{ id }}</span><small>排队 {{ snapshot.waiting[id] ?? 0 }}</small>
+            </li>
+          </ul>
+        </section>
+      </template>
+      <div v-else class="grid">
+        <section v-for="title in ['集群节点', '推理作业']" :key="title" class="box">
+          <h3>{{ title }}</h3><p class="empty-state">{{ state.refreshing ? '正在加载' : '尚无状态快照' }}</p>
+        </section>
+      </div>
+      <footer class="row">
+        <span>服务端观测时间：{{ snapshot?.observed_at ?? "未知" }}</span>
+        <span>浏览器最后成功接收：{{ lastSuccess }}</span>
+      </footer>
     </div>
-
-    <footer class="footer">
-      <p>服务端观测时间：{{ snapshot?.observed_at ?? "未知" }}</p>
-      <p>浏览器最后成功接收：{{ lastSuccessText }}</p>
-      <p>每 {{ props.refreshIntervalMs }} 毫秒自动刷新；过期判断使用浏览器本地接收时间。</p>
-    </footer>
   </main>
 </template>

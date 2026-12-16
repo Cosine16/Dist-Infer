@@ -7,7 +7,7 @@ export default defineConfig({
     {
       name: "monitor-refresh-interval",
       transformIndexHtml(html, context) {
-        if (!context.server) return html;
+        if (!context.server) return html.replace(/\r\n/g, "\n");
         return html.replace('data-refresh-interval-ms="{{.}}"', 'data-refresh-interval-ms="5000"');
       },
     },

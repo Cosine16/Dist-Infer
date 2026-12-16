@@ -970,7 +970,7 @@ type testHealthChecker struct {
 }
 
 func (c *testHealthChecker) available(instanceID string) bool {
-	snapshot, _ := c.state.Snapshot()
+	snapshot := c.state.Observe().BackendInstances
 	for _, instance := range snapshot {
 		if instance.InstanceID == instanceID {
 			return instance.Available

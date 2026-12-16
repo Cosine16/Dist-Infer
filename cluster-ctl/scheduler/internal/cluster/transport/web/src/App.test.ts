@@ -3,7 +3,7 @@ import { nextTick } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.vue";
-import { jsonResponse, snapshot } from "../tests/fixtures";
+import { node, jsonResponse, snapshot } from "../tests/fixtures";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -28,7 +28,8 @@ describe("App", () => {
     expect(wrapper.text()).toContain("1 / 2");
 
     const models = wrapper.findAll('[aria-label="公开模型列表"] li');
-    expect(models.map((item) => item.find("span:last-child").text())).toEqual(["chat", "vision"]);
+    expect(models.map((item) => item.get("span").text())).toEqual(["chat", "vision"]);
+    expect(models[0].text()).toContain("排队 0");
     const backends = wrapper.findAll('[aria-label="后端实例列表"] li');
     expect(backends).toHaveLength(2);
     expect(backends[0]?.text()).toContain("gpu-a");
@@ -45,7 +46,7 @@ describe("App", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(snapshot({
       alive: true,
       ready: false,
-      backend_instances: [{ instance_id: "gpu-a", available: true }],
+      backend_instances: [node("gpu-a", true)],
     }))));
     const wrapper = mount(App, { props: { refreshIntervalMs: 5000 } });
     await flushPromises();
@@ -82,7 +83,7 @@ describe("App", () => {
       .mockResolvedValueOnce(jsonResponse(snapshot({
         observed_at: "2026-12-10T00:00:10Z",
         configuration: { model_count: 1, model_ids: ["chat-v2"] },
-        backend_instances: [{ instance_id: "gpu-c", available: true }],
+        backend_instances: [node("gpu-c", true)],
       })));
     vi.stubGlobal("fetch", fetchMock);
     const wrapper = mount(App, { props: { refreshIntervalMs: 5000 } });
@@ -153,4 +154,34 @@ describe("App", () => {
     await vi.advanceTimersByTimeAsync(20000);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
+});
+
+it("selects a node and filters live jobs, incidents and their recovery", async () => {
+  const at = "2026-12-09T23:59:55Z";
+  const job = { id: "req-42", model: "chat", started: at };
+  const broken = { ...node("gpu-b", false), probes: [{ at, ok: false }] };
+  const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(snapshot({
+    backend_instances: [{ ...node("gpu-a", true), jobs: [job] }, broken],
+    events: [{ at, instance: "gpu-b", kind: "probe_failed", model: "", id: "" }],
+  }))).mockResolvedValueOnce(jsonResponse(snapshot({
+    backend_instances: [node("gpu-a", true), node("gpu-b", true)],
+  })));
+  vi.stubGlobal("fetch", fetchMock);
+  const wrapper = mount(App);
+  await flushPromises();
+  expect(wrapper.get(".detail").text()).toContain("5.0 秒");
+  await wrapper.findAll('[aria-label="后端实例列表"] button')[1].trigger("click");
+  expect(wrapper.get(".detail").text()).toContain("心跳失败");
+  const tabs = wrapper.findAll("nav button");
+  await tabs[1].trigger("click");
+  expect(wrapper.get("table").text()).toContain("req-42");
+  await wrapper.get("select").setValue("gpu-b");
+  expect(wrapper.get("table").text()).toContain("暂无执行中作业");
+  await tabs[2].trigger("click");
+  expect(wrapper.get(".activity").text()).toContain("自动恢复");
+  await wrapper.get(".primary").trigger("click");
+  await flushPromises();
+  expect(wrapper.get(".activity").text()).toContain("无不可用节点");
+  expect(wrapper.get(".detail").text()).toContain("gpu-b");
+  wrapper.unmount();
 });

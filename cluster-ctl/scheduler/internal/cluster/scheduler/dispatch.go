@@ -10,29 +10,36 @@ import (
 // Rejection describes a request that was not dispatched.
 type Rejection struct{ Kind, Message string }
 
-// InstanceStatus identifies a configured inference instance and its availability.
-type InstanceStatus struct {
-	InstanceID string
-	Available  bool
-}
-
 // Dispatch selects an instance and holds its slot until execute returns.
-// The callback runs without the state lock. A true result demotes the instance.
-func (d *DispatchState) Dispatch(ctx context.Context, model string, execute func(config.Instance, string) bool) (time.Duration, *Rejection) {
+// The callback runs without the state lock. The callback returns a demotion decision and a public outcome code.
+// requestID must be unique among active requests.
+func (d *DispatchState) Dispatch(ctx context.Context, requestID, model string, execute func(config.Instance, string) (bool, string)) (time.Duration, *Rejection) {
 	if _, exists := d.queues[model]; !exists {
 		return 0, &Rejection{"model_not_found", "cluster model is not configured"}
 	}
 	reserved, waited, denied := d.acquire(ctx, model)
+	event := Event{ID: requestID, Model: model}
 	if denied != nil {
+		event.Kind = denied.Kind
+		d.mu.Lock()
+		d.recordLocked(event)
+		d.mu.Unlock()
 		return waited, denied
 	}
 	if ctx.Err() != nil {
-		d.release(reserved, false)
+		event.Kind = "canceled"
+		d.release(reserved, false, event)
 		return waited, canceledWait()
 	}
+	i := reserved.instance
+	event.Instance = i.id
+	event.Kind = "internal_error"
+	d.mu.Lock()
+	i.jobs = append(i.jobs, Job{ID: requestID, Model: model, Started: time.Now().UTC()})
+	d.mu.Unlock()
 	demote := false
-	defer func() { d.release(reserved, demote) }()
-	demote = execute(config.Instance{ID: reserved.instance.id, URL: reserved.instance.url}, reserved.backend)
+	defer func() { d.release(reserved, demote, event) }()
+	demote, event.Kind = execute(config.Instance{ID: reserved.instance.id, URL: reserved.instance.url}, reserved.backend)
 	return waited, nil
 }
 

@@ -269,6 +269,11 @@ func TestFIFOOrderDispatchesQueuedRequestsInArrivalOrder(t *testing.T) {
 	queuedB := startGatedRequest(handler, `{"model":"cluster-alias","messages":[{"role":"user","content":"waiter-b"}],"max_tokens":8}`)
 	waitQueueDepth(t, state, publicModel, 2)
 
+	view := performMonitorStatus(t, handler)
+	n := view.BackendInstances[0]
+	if view.Waiting[publicModel] != 2 || n.Capacity != 1 || len(n.Jobs) != 1 || n.Jobs[0].Model != publicModel || n.Jobs[0].Started.IsZero() || len(n.Probes) != 1 || !n.Probes[0].OK {
+		t.Fatalf("unexpected active snapshot: %+v", view)
+	}
 	// Releasing the holder must dispatch A strictly before B.
 	holderRelease.open()
 	if response := <-queuedA; response.Code != http.StatusOK {
@@ -279,6 +284,10 @@ func TestFIFOOrderDispatchesQueuedRequestsInArrivalOrder(t *testing.T) {
 	}
 	if response := <-holder; response.Code != http.StatusOK {
 		t.Errorf("holder response = %d %s, want 200", response.Code, response.Body.String())
+	}
+	done := performMonitorStatus(t, handler)
+	if done.Waiting[publicModel] != 0 || len(done.BackendInstances[0].Jobs) != 0 || len(done.Events) != 4 || done.Events[1].Kind != "completed" || done.Events[1].ID != n.Jobs[0].ID {
+		t.Fatalf("unexpected completed snapshot: %+v", done)
 	}
 	if got, want := backend.markers(), []string{"holder", "waiter-a", "waiter-b"}; !slices.Equal(got, want) {
 		t.Errorf("backend arrival order = %v, want %v (FIFO)", got, want)

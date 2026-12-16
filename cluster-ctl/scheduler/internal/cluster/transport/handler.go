@@ -120,14 +120,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var completion runtime.ChatCompletion
 	var failed *runtime.Failure
 	var rejected *scheduler.Rejection
-	queueWait, rejected = h.state.Dispatch(r.Context(), model, func(instance config.Instance, backendModel string) bool {
+	queueWait, rejected = h.state.Dispatch(r.Context(), requestID, model, func(instance config.Instance, backendModel string) (bool, string) {
 		backendInstance = instance.ID
 		dispatched = true
 		executionStarted := time.Now()
 		var demote bool
 		completion, failed, demote = h.executor.Execute(r.Context(), requestID, model, instance, request.forBackend(backendModel))
 		execution = time.Since(executionStarted)
-		return demote
+		if failed != nil {
+			return demote, failed.Kind
+		}
+		return demote, "completed"
 	})
 	if rejected != nil {
 		status := http.StatusServiceUnavailable

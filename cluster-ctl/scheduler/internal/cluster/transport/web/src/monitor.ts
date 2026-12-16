@@ -31,6 +31,24 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
+function timestamp(value: unknown) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function count(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validBackend(node: unknown) {
+  return isRecord(node) && typeof node.instance_id === "string" &&
+    typeof node.available === "boolean" && typeof node.probing === "boolean" &&
+    count(node.capacity) && Number(node.capacity) > 0 &&
+    Array.isArray(node.probes) && node.probes.length <= 24 && node.probes.every(p =>
+      isRecord(p) && timestamp(p.at) && typeof p.ok === "boolean") &&
+    Array.isArray(node.jobs) && node.jobs.every(j =>
+      isRecord(j) && timestamp(j.started) && typeof j.id === "string" && typeof j.model === "string");
+}
+
 function parseMonitorStatus(value: unknown): MonitorStatus {
   if (!isRecord(value) ||
       typeof value.instance_id !== "string" ||
@@ -46,11 +64,12 @@ function parseMonitorStatus(value: unknown): MonitorStatus {
       !isStringArray(value.configuration.model_ids) ||
       value.configuration.model_count !== value.configuration.model_ids.length ||
       !Array.isArray(value.backend_instances) ||
-      !value.backend_instances.every((backend) =>
-        isRecord(backend) &&
-        typeof backend.instance_id === "string" &&
-        typeof backend.available === "boolean"
-      )) {
+      !value.backend_instances.every(validBackend) ||
+      !count(value.probe_interval_ms) ||
+      !isRecord(value.waiting) || !Object.values(value.waiting).every(count) ||
+      !Array.isArray(value.events) || !value.events.every(e =>
+        isRecord(e) && timestamp(e.at) && typeof e.kind === "string" &&
+        typeof e.instance === "string" && typeof e.model === "string" && typeof e.id === "string")) {
     throw new Error("invalid monitor status snapshot");
   }
   return value as unknown as MonitorStatus;
