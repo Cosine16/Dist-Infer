@@ -1,0 +1,11 @@
+ARG BASE_IMAGE=docker.io/library/debian:bookworm-slim
+FROM ${BASE_IMAGE}
+ARG INSTALL_TOOLCHAIN=1
+RUN if [ "$INSTALL_TOOLCHAIN" = 1 ]; then \
+    apt-get update && apt-get install -y --no-install-recommends cmake g++ make \
+    && rm -rf /var/lib/apt/lists/*; fi
+WORKDIR /src
+COPY CMakeLists.txt ./
+COPY cmake/ cmake/
+COPY src/ src/
+COPY tests/ tests/
