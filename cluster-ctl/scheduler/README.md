@@ -2,7 +2,17 @@
 
 A standard-library Go HTTP service that forwards nonstreaming text chat requests to **already-running** OpenAI-compatible backends. It does not start or stop inference processes. Each request is dispatched to a configured healthy instance mapped to the requested model: instances carry their own execution capacity shared by every model mapped to them, and each public model has a bounded FIFO queue with a wait timeout, with reservations rotating across the model's healthy instances in round-robin order.
 
-For the module map, request/monitor reading paths, and maintainer verification boundaries, see the [cluster maintainer guide (中文)](../../docs/guides/cluster-maintainer.md).
+## Repository workspace
+
+Open the repository root in VS Code. The root [Go workspace](../../go.work) includes only the scheduler module. Run these checks from the repository root:
+
+```sh
+go test -count=1 ./cluster-ctl/scheduler/...
+go vet ./cluster-ctl/scheduler/...
+go build ./cluster-ctl/scheduler/...
+```
+
+Target development pull requests at `main`. Reserve `release` for publishing approved versions.
 
 ## Run locally
 
