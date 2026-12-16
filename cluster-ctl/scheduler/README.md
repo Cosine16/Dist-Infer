@@ -16,6 +16,8 @@ Target development pull requests at `main`. Reserve `release` for publishing app
 
 ## Run locally
 
+[Windows 笔记本部署与完整推理验证](../spike/README.md)涵盖模型下载、校验、启动、心跳检查和请求日志核对。
+
 Go 1.22 or newer is required; there are no third-party module dependencies.
 
 ```sh
@@ -125,7 +127,21 @@ A connection failure, an execution timeout (including a stalled response body), 
 
 The scheduler serves the Vue 3 + TypeScript browser page at `GET /`, its built assets below `GET /assets/`, and a read-only snapshot at `GET /api/v1/monitor/status`. Monitor endpoints reject query parameters and methods other than GET. Unknown routes retain the JSON 404 contract; there is no SPA fallback.
 
-The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at`, `refresh_interval_ms`, a configuration summary containing only public model IDs and their count, and `backend_instances`: one sparse entry per configured inference instance with its public `instance_id` and current `available` flag, in configured order. `alive` means the status API responded; `ready` means configuration loaded, the HTTP service accepts requests, and shutdown drain has not begun — once drain starts, `ready` is false while the process can still respond. Neither value asserts inference-backend or model health; per-instance `available` reflects the health gate at observation time. Backend URLs, health paths, and backend model names are not exposed.
+The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at`, `refresh_interval_ms`, a configuration summary containing only public model IDs and their count, and `backend_instances`: one entry per configured inference instance with its public `instance_id`, current `available` flag and execution and probe details, in configured order. `alive` means the status API responded; `ready` means configuration loaded, the HTTP service accepts requests, and shutdown drain has not begun — once drain starts, `ready` is false while the process can still respond. Neither value asserts inference-backend or model health; per-instance `available` reflects the health gate at observation time. Backend URLs, health paths, and backend model names are not exposed.
+
+### 集群监视器
+
+每个节点对应一个配置的推理实例。选择节点可查看执行中的请求、并发上限、最近心跳和异常排查建议。下方日志、作业与异常页签共用独立的节点筛选器。手动刷新只读取快照，不触发额外探测。调度器继续按原有健康检查规则暂停和恢复分配。
+
+| 快照字段 | 含义 |
+| --- | --- |
+| `probe_interval_ms` | 调度器配置的探测周期，单位毫秒 |
+| `backend_instances[].capacity`、`jobs` | 并发上限和执行尝试列表。每项含进程内请求 ID、公开模型名、UTC 开始时间。短作业可能只在日志出现 |
+| `backend_instances[].probing`、`probes` | 是否正在探测及最近 24 次已完成探测的时间和结果。较早启动的探测成功也可能因后续执行失败而不能恢复节点 |
+| `waiting` | 各公开模型的等待数。排队期间尚未分配节点 |
+| `events` | 最近 100 条可用性变化和调度结果，按时间从旧到新排列。只记录公开标识和事件代码，不保存请求正文、后端错误正文或私有地址 |
+
+例如，执行中的请求可表示为 `{"id":"req-0000000000000001","model":"chat","started":"2026-12-10T00:00:00Z"}`，一次探测可表示为 `{"at":"2026-12-10T00:00:01Z","ok":true}`。历史记录只保存在进程内，重启后清空。异常页中的历史记录可与当前节点状态对照，详细请求日志按 ID 在调度器标准错误输出中查找。
 
 The page shows scheduler process/readiness state separately from each backend instance's availability. It refreshes at the configured interval, offers a manual refresh, and aborts a status request after one interval so a hung request cannot block later refreshes. It uses its own last-successful reception time rather than the board clock: after three intervals without a successful snapshot it displays `状态过期`, and a failed or timed-out request displays `监视中断 / 未知`. In both cases the last successful snapshot remains explicitly labelled instead of being presented as current.
 
