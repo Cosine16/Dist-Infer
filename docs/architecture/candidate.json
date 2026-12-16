@@ -7,9 +7,8 @@
     "output": "docs/architecture/dist-infer.html",
     "quality_profile": "showcase",
     "repository": {
-      "url": "git@github.com:Cosine16/Dist-Infer.git",
+      "url": "https://github.com/Cosine16/Dist-Infer",
       "provider": "github",
-      "link_mode": "local-only",
       "revision": "2bb3e0291f5b59cb0bbe69f7ee8072e0db7570a3"
     }
   },
