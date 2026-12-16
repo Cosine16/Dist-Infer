@@ -1,0 +1,400 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "dist-infer 分布式算力系统",
+    "locale": "zh-CN",
+    "output": "docs/architecture/dist-infer.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:Cosine16/Dist-Infer.git",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "2bb3e0291f5b59cb0bbe69f7ee8072e0db7570a3"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "api-client",
+      "type": "external",
+      "label": "推理调用方",
+      "sublabel": "OpenAI 兼容 · 非流式文本请求",
+      "sources": [
+        {
+          "path": "cluster-ctl/scheduler/README.md",
+          "line": 152,
+          "end_line": 170
+        }
+      ]
+    },
+    {
+      "id": "monitor-browser",
+      "type": "frontend",
+      "label": "Vue 3 服务监视器",
+      "sublabel": "节点心跳 · 活跃任务 · 排队与事件",
+      "sources": [
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/transport/web/src/App.vue",
+          "line": 1,
+          "end_line": 102
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/transport/web/src/NodePanel.vue",
+          "line": 1,
+          "end_line": 44
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/transport/web/src/monitor.ts",
+          "line": 1,
+          "end_line": 170
+        }
+      ]
+    },
+    {
+      "id": "http-transport",
+      "type": "backend",
+      "label": "HTTP 路由与聊天控制器",
+      "sublabel": "请求校验 · 日志 · 响应映射",
+      "tag": "cluster transport",
+      "sources": [
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/transport/handler.go",
+          "line": 1,
+          "end_line": 118
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/transport/chat.go",
+          "line": 1,
+          "end_line": 35
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/transport/response.go",
+          "line": 1,
+          "end_line": 49
+        }
+      ]
+    },
+    {
+      "id": "chat-service",
+      "type": "backend",
+      "label": "推理编排服务",
+      "sublabel": "模型映射 · 单次执行 · 降级反馈",
+      "sources": [
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/inference/service.go",
+          "line": 1,
+          "end_line": 65
+        }
+      ]
+    },
+    {
+      "id": "dispatch-state",
+      "type": "backend",
+      "label": "服务调度状态",
+      "sublabel": "每模型 FIFO · 每实例容量 · 轮询选择",
+      "tag": "cluster scheduler",
+      "sources": [
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/scheduler/dispatch.go",
+          "line": 1,
+          "end_line": 54
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/scheduler/state.go",
+          "line": 1,
+          "end_line": 445
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/scheduler/observation.go",
+          "line": 1,
+          "end_line": 77
+        }
+      ]
+    },
+    {
+      "id": "inference-executor",
+      "type": "backend",
+      "label": "后端执行器",
+      "sublabel": "超时与取消 · 单次 POST · 响应重建",
+      "tag": "node runtime",
+      "sources": [
+        {
+          "path": "cluster-ctl/scheduler/internal/node/runtime/inference.go",
+          "line": 44,
+          "end_line": 105
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/node/runtime/inference.go",
+          "line": 198,
+          "end_line": 236
+        }
+      ]
+    },
+    {
+      "id": "health-checker",
+      "type": "backend",
+      "label": "后端健康门",
+      "sublabel": "独立周期探测 · 原子更新可用性",
+      "tag": "llama.cpp identity",
+      "sources": [
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/scheduler/health.go",
+          "line": 48,
+          "end_line": 95
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/node/runtime/health.go",
+          "line": 34,
+          "end_line": 72
+        },
+        {
+          "path": "cluster-ctl/scheduler/internal/cluster/scheduler/state.go",
+          "line": 1,
+          "end_line": 445
+        }
+      ]
+    },
+    {
+      "id": "llama-backend",
+      "type": "external",
+      "label": "已运行的推理后端",
+      "sublabel": "Windows 或 RK3566 · 需配置可达地址",
+      "tag": "静态配置实例",
+      "sources": [
+        {
+          "path": "cluster-ctl/spike/README.md",
+          "line": 1,
+          "end_line": 50
+        },
+        {
+          "path": "node-serv/AIoT-rk3566/inference/main.cpp",
+          "line": 1,
+          "end_line": 17
+        },
+        {
+          "path": "node-serv/AIoT-rk3566/inference/README.md",
+          "line": 1,
+          "end_line": 27
+        }
+      ]
+    },
+    {
+      "id": "field-networkd",
+      "type": "backend",
+      "label": "field-networkd 网络保活",
+      "sublabel": "Netlink 观察 → 策略决策 → 受控恢复",
+      "tag": "C++17 · 独立支撑面",
+      "sources": [
+        {
+          "path": "node-serv/AIoT-rk3566/field-network/native/src/main.cpp",
+          "line": 64,
+          "end_line": 77
+        },
+        {
+          "path": "node-serv/AIoT-rk3566/field-network/native/src/main.cpp",
+          "line": 107,
+          "end_line": 153
+        },
+        {
+          "path": "node-serv/AIoT-rk3566/field-network/native/src/policy.cpp",
+          "line": 3,
+          "end_line": 57
+        }
+      ]
+    },
+    {
+      "id": "android-network",
+      "type": "backend",
+      "label": "Android 网络与 OpenSSH",
+      "sublabel": "eth0 / wlan0 / 现场热点 / TCP 22",
+      "tag": "RK3566 系统服务",
+      "sources": [
+        {
+          "path": "node-serv/AIoT-rk3566/field-network/INTERFACES.md",
+          "line": 1,
+          "end_line": 18
+        },
+        {
+          "path": "node-serv/AIoT-rk3566/field-network/native/src/ssh_supervisor.cpp",
+          "line": 5,
+          "end_line": 20
+        },
+        {
+          "path": "node-serv/AIoT-rk3566/field-network/native/src/main.cpp",
+          "line": 64,
+          "end_line": 77
+        }
+      ]
+    },
+    {
+      "id": "field-computer",
+      "type": "external",
+      "label": "现场维护电脑",
+      "sublabel": "有线 / 热点 / 可选 Tailscale SSH",
+      "sources": [
+        {
+          "path": "docs/adr/0001-field-ssh-access.md",
+          "line": 3,
+          "end_line": 11
+        },
+        {
+          "path": "node-serv/AIoT-rk3566/field-network/remote/README.md",
+          "line": 16,
+          "end_line": 26
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Go 调度器 · 服务调度与监控",
+      "wraps": [
+        "http-transport",
+        "dispatch-state",
+        "inference-executor",
+        "health-checker",
+        "chat-service"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "RK3566 · 网络保活与现场接入（支撑面）",
+      "wraps": [
+        "field-networkd",
+        "android-network"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "inference-request",
+      "from": "api-client",
+      "to": "http-transport",
+      "label": "POST /v1/chat/completions",
+      "variant": "emphasis"
+    },
+    {
+      "id": "request-admission",
+      "from": "http-transport",
+      "to": "chat-service",
+      "label": "已校验请求",
+      "variant": "emphasis"
+    },
+    {
+      "id": "dispatch-execution",
+      "from": "chat-service",
+      "to": "inference-executor",
+      "label": "选定实例后执行",
+      "variant": "emphasis"
+    },
+    {
+      "id": "backend-request",
+      "from": "inference-executor",
+      "to": "llama-backend",
+      "label": "OpenAI 兼容 POST · 最多一次",
+      "variant": "emphasis"
+    },
+    {
+      "id": "backend-response",
+      "from": "llama-backend",
+      "to": "inference-executor",
+      "label": "非流式 JSON"
+    },
+    {
+      "id": "sanitized-completion",
+      "from": "inference-executor",
+      "to": "chat-service",
+      "label": "公开 completion / 脱敏错误"
+    },
+    {
+      "id": "client-response",
+      "from": "http-transport",
+      "to": "api-client",
+      "label": "HTTP 响应"
+    },
+    {
+      "id": "health-probe",
+      "from": "health-checker",
+      "to": "llama-backend",
+      "label": "GET /health · status=ok",
+      "variant": "dashed"
+    },
+    {
+      "id": "health-update",
+      "from": "health-checker",
+      "to": "dispatch-state",
+      "label": "更新 available · 唤醒等待者",
+      "variant": "dashed"
+    },
+    {
+      "id": "monitor-request",
+      "from": "monitor-browser",
+      "to": "http-transport",
+      "label": "GET 监视页 / 状态快照"
+    },
+    {
+      "id": "monitor-snapshot",
+      "from": "http-transport",
+      "to": "dispatch-state",
+      "label": "读取一致状态快照",
+      "variant": "dashed"
+    },
+    {
+      "id": "network-recovery",
+      "from": "field-networkd",
+      "to": "android-network",
+      "label": "观察并恢复链路 / sshd",
+      "variant": "dashed"
+    },
+    {
+      "id": "field-ssh",
+      "from": "field-computer",
+      "to": "android-network",
+      "label": "SSH 现场调试（管理面）",
+      "variant": "security"
+    },
+    {
+      "id": "reserve",
+      "from": "chat-service",
+      "to": "dispatch-state",
+      "label": "排队与预留槽位",
+      "variant": "emphasis"
+    },
+    {
+      "id": "result",
+      "from": "chat-service",
+      "to": "http-transport",
+      "label": "结果与耗时"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "计算面当前边界",
+      "items": [
+        "启动时加载静态实例与模型映射；按健康状态、实例容量和每模型 FIFO 队列进行轮询服务调度",
+        "只调用已经运行的后端：不注册节点、不启动或停止推理进程；请求不自动重试，也不支持流式响应"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "最小闭环与保活关系",
+      "items": [
+        "RK3566 的 NDK 入口只监听回环地址，单槽运行 Qwen。异机调度须先建立 SSH 转发，再配置后端地址。",
+        "field-networkd 维护有线、无线、现场热点与 SSH 可达性，不读取推理请求，也不参与模型选择或业务健康判断"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "监视与健康语义",
+      "items": [
+        "调度器 alive / ready 与后端 available 分开呈现；端口可连接或任意 2xx 都不足以证明 llama.cpp 就绪",
+        "后端健康只接受有界 2xx JSON 且 status 严格为 ok；传输失败会降级实例，后续健康成功才恢复"
+      ]
+    }
+  ]
+}
