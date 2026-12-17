@@ -8,7 +8,7 @@ on:
         required: true
   push:
     tags: ['v*', 'npm-v*']
-    branches: ['release/npm-v*']
+    branches: ['publish/npm-v*']
 permissions:
   contents: read
 jobs:
@@ -27,7 +27,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version || github.ref_name }}
         run: |
-          VERSION="${VERSION#release/}"
+          VERSION="${VERSION#publish/}"
           python3 scripts/release/build.py "${VERSION#npm-}"
           bash scripts/release/smoke.sh
       - uses: actions/upload-artifact@v4
@@ -53,7 +53,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
   npm:
-    if: github.event_name == 'push' && (startsWith(github.ref_name, 'npm-v') || startsWith(github.ref_name, 'release/npm-v')) && github.event.repository.private
+    if: github.event_name == 'push' && (startsWith(github.ref_name, 'npm-v') || startsWith(github.ref_name, 'publish/npm-v')) && github.event.repository.private
     needs: build
     runs-on: ubuntu-latest
     permissions:
