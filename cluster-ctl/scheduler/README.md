@@ -4,7 +4,7 @@ A standard-library Go HTTP service that forwards nonstreaming text chat requests
 
 ## Repository workspace
 
-Open the repository root in VS Code. The root [Go workspace](../../go.work) includes only the scheduler module. Run these checks from the repository root:
+Open the repository root in VS Code. The root [Go workspace](../../go.work) includes Scheduler and [Node Manager](../../node-serv/manager/README.md). Static backends remain supported; for a cluster without static backends, see the [managed-only configuration](../../node-serv/manager/configs/scheduler.json). Manager owns model downloads and processes; Scheduler exposes the [management API](../../docs/api/cluster.openapi.yaml) and routes inference directly. Run these checks from the repository root:
 
 ```sh
 go test -count=1 ./cluster-ctl/scheduler/...
@@ -177,6 +177,7 @@ For inference, only `POST /v1/chat/completions` is supported. Query parameters a
 - `messages[].content`: required, nonempty JSON string. Arrays and other multimodal shapes are rejected.
 - `max_tokens`: optional positive integer; explicit `null` is rejected.
 - `temperature`: optional number from 0 through 2 inclusive; explicit `null` is rejected.
+- `top_k` (nonnegative integer), `top_p` and `min_p` (0–1), `repeat_penalty` (nonnegative), and `seed` (integer ≥ −1) are optional. Explicit nulls are invalid. Omitted fields keep backend defaults.
 
 Every other field is rejected rather than ignored, including `stream` (even when `false`), `tools`, `tool_choice`, response-format controls, and message `tool_calls`. This service never produces a streaming response.
 
@@ -243,4 +244,6 @@ A later ECS x86_64 loopback baseline (SmolLM2-135M, HTTP 200, one dispatch in 28
 
 ## Deliberately out of scope
 
-Persistent jobs, node registration and remote lifecycle control, authentication/TLS, streaming, tools, and multimodal input belong to later work. Selection is round robin over configured mappings — there is no load-based selection — and node monitoring is not part of this slice.
+Chat requests use round robin, not load-based selection. Streaming, tools, multimodal input and persistent inference jobs are not supported. Management authentication does not protect the chat endpoint.
+
+Linux: [ECS installation, packaging and releases](../../docs/guides/linux-release.md). Open the embedded API reference at `/docs/`.

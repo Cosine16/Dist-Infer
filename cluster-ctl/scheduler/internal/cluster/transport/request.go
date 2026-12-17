@@ -32,10 +32,15 @@ func (o *optional[T]) UnmarshalJSON(data []byte) error {
 }
 
 type chatRequest struct {
-	Model       string                `json:"model"`
-	Messages    []runtime.ChatMessage `json:"messages"`
-	MaxTokens   optional[int]         `json:"max_tokens"`
-	Temperature optional[float64]     `json:"temperature"`
+	TopK          optional[int]         `json:"top_k"`
+	TopP          optional[float64]     `json:"top_p"`
+	MinP          optional[float64]     `json:"min_p"`
+	RepeatPenalty optional[float64]     `json:"repeat_penalty"`
+	Seed          optional[int]         `json:"seed"`
+	Model         string                `json:"model"`
+	Messages      []runtime.ChatMessage `json:"messages"`
+	MaxTokens     optional[int]         `json:"max_tokens"`
+	Temperature   optional[float64]     `json:"temperature"`
 }
 
 type requestError struct {
@@ -83,6 +88,9 @@ func publicDecodeError(err error) error {
 }
 
 func (r chatRequest) validate() error {
+	if r.TopK.null || r.TopP.null || r.MinP.null || r.RepeatPenalty.null || r.Seed.null || r.TopK.value < 0 || r.TopP.value < 0 || r.TopP.value > 1 || r.MinP.value < 0 || r.MinP.value > 1 || r.RepeatPenalty.value < 0 || r.Seed.value < -1 {
+		return &requestError{message: "invalid sampling parameter"}
+	}
 	if r.Model == "" {
 		return &requestError{message: "model must be a non-empty string"}
 	}
@@ -117,6 +125,21 @@ func (r chatRequest) validate() error {
 // Omitted options remain absent; present zero values are intentionally forwarded.
 func (r chatRequest) toChatRequest() runtime.ChatRequest {
 	request := runtime.ChatRequest{Model: r.Model, Messages: r.Messages}
+	if r.TopK.set {
+		request.TopK = &r.TopK.value
+	}
+	if r.TopP.set {
+		request.TopP = &r.TopP.value
+	}
+	if r.MinP.set {
+		request.MinP = &r.MinP.value
+	}
+	if r.RepeatPenalty.set {
+		request.RepeatPenalty = &r.RepeatPenalty.value
+	}
+	if r.Seed.set {
+		request.Seed = &r.Seed.value
+	}
 	if r.MaxTokens.set {
 		value := r.MaxTokens.value
 		request.MaxTokens = &value

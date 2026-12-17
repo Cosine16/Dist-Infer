@@ -130,6 +130,7 @@ type MonitorConfig struct {
 // Instances and Models are the single normalized source of the instance/model
 // mapping, whether the file used the legacy or the canonical form.
 type Config struct {
+	ManagedOnly         bool
 	ListenAddress       string
 	MaxRequestBodyBytes int64
 	ExecutionTimeout    Duration
@@ -164,6 +165,7 @@ func (c Config) ServerWriteTimeout() time.Duration {
 // normalization can reject explicitly mixed forms even when one side is null
 // or empty: presence of the key, not its value, decides the form.
 type fileConfig struct {
+	ManagedOnly         bool            `json:"managed_only"`
 	ListenAddress       string          `json:"listen_address"`
 	MaxRequestBodyBytes int64           `json:"max_request_body_bytes"`
 	ExecutionTimeout    Duration        `json:"execution_timeout"`
@@ -281,6 +283,10 @@ func normalize(raw fileConfig) (Config, error) {
 
 	legacy := raw.Backend != nil
 	canonical := raw.Backends != nil
+	if raw.ManagedOnly && !legacy && !canonical && len(raw.Models) == 0 {
+		cfg.ManagedOnly = true
+		return cfg, nil
+	}
 	switch {
 	case legacy && canonical:
 		return Config{}, errors.New("backend and backends must not be combined; use exactly one form")
@@ -543,6 +549,9 @@ func (c Config) validate() error {
 	}
 	if err := c.validateDevices(); err != nil {
 		return err
+	}
+	if c.ManagedOnly {
+		return nil
 	}
 	return c.validateModels()
 }

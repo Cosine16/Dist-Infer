@@ -19,7 +19,8 @@ import (
 //
 // The zero value is not usable; construct with NewDispatchState.
 type DispatchState struct {
-	mu sync.Mutex
+	managed map[string][]Managed
+	mu      sync.Mutex
 
 	instances []*instanceState
 	byID      map[string]*instanceState
@@ -32,6 +33,7 @@ type DispatchState struct {
 // shared by every model mapped to the instance; availability and the probe
 // version implement the health gate from the same record.
 type instanceState struct {
+	owner      string
 	discovered string
 	id         string
 	url        string
@@ -115,7 +117,7 @@ func NewDispatchState(cfg config.Config) *DispatchState {
 	}
 	for _, model := range cfg.Models {
 		state.queues[model.ID] = &modelQueueState{
-			mappings: model.Backends,
+			mappings: slices.Clone(model.Backends),
 			capacity: model.QueueCapacity,
 			timeout:  model.QueueTimeout.Duration,
 		}

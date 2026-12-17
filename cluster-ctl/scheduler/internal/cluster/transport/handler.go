@@ -79,6 +79,19 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.monitor.servePage(writer, r)
 		return
 	}
+	if r.URL.Path == "/docs" {
+		http.Redirect(writer, r, "/docs/", http.StatusPermanentRedirect)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/docs/") {
+		if !allowMonitorRead(writer, r) {
+			return
+		}
+		writer.Header().Set("X-Content-Type-Options", "nosniff")
+		writer.Header().Set("Cache-Control", "no-cache")
+		monitorDocs.ServeHTTP(writer, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/assets/") {
 		h.monitor.serveAsset(writer, r)
 		return

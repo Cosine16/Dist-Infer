@@ -6,7 +6,9 @@ import "context"
 // success cannot undo an execution failure. Unknown, draining and already
 // probing instances are skipped. Cancellation preserves the previous verdict.
 func (d *DispatchState) ObserveProbe(ctx context.Context, id string, check func() (bool, string)) {
+	d.mu.Lock()
 	instance := d.byID[id]
+	d.mu.Unlock()
 	if instance == nil || ctx.Err() != nil {
 		return
 	}

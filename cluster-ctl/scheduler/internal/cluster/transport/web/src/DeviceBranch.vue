@@ -10,7 +10,7 @@ const props = defineProps<{
   selected?: string;
   ready: boolean;
 }>();
-defineEmits<{ select: [id: string]; chat: [service: Service] }>();
+defineEmits<{ select: [id: string]; chat: [service: Service]; manage: [id:string] }>();
 const children = computed(() => props.devices.filter(d => d.parent === props.device.id));
 const stream = computed(() => props.snapshot.streams?.[props.device.id]);
 const services = computed(() => props.device.services.map(service => ({
@@ -27,6 +27,7 @@ const services = computed(() => props.device.services.map(service => ({
         <Icon :name="device.kind"/>
         <div><h3>{{ device.label }}</h3><small>{{ device.id }} · {{ services.length }} 个推理服务</small></div>
       </div>
+      <button v-if="device.id.startsWith('manager-') && device.tags.includes('manager')" @click="$emit('manage', device.id.slice(8))">节点管理</button>
       <div class="metadata">
         <span v-for="tag in device.tags" :key="tag">{{ tag }}</span>
         <span>{{ !device.stream_configured ? "推流状态未接入" : stream == null ? "推流状态未知" : stream ? "正在推流" : "未推流" }}</span>

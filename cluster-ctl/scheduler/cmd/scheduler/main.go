@@ -64,7 +64,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:    cfg.ListenAddress,
-		Handler: transport.NewHandler(cfg, state, registry, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), logger),
+		Handler: transport.Management(healthCtx, transport.NewHandler(cfg, state, registry, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), logger), state),
 		// Bound every request lifetime by the application context without
 		// per-request bookkeeping in the handler.
 		BaseContext:       func(net.Listener) context.Context { return requestCtx },
@@ -84,7 +84,11 @@ func main() {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- server.ListenAndServe()
+		if cert := os.Getenv("CLUSTER_TLS_CERT"); cert != "" {
+			serveErr <- server.ListenAndServeTLS(cert, os.Getenv("CLUSTER_TLS_KEY"))
+		} else {
+			serveErr <- server.ListenAndServe()
+		}
 	}()
 	logger.Info("scheduler starting", "listen_address", cfg.ListenAddress, "model_count", len(cfg.Models))
 

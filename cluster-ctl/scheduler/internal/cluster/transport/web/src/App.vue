@@ -3,6 +3,8 @@ import { computed, onUnmounted, ref } from "vue";
 import { startMonitor } from "./monitor";
 import DeviceBranch from "./DeviceBranch.vue";
 import Chat from "./Chat.vue";
+import Manager from "./Manager.vue";
+const managing = ref("");
 import type { Device, Service } from "./types";
 import NodePanel from "./NodePanel.vue";
 import Activity from "./Activity.vue";
@@ -41,6 +43,7 @@ onUnmounted(monitor.stop);
         <Icon name="logo" />
         <b>Dist Infer</b>
         <h1>服务调度监视器</h1>
+        <a href="/docs/" style="color:#65dfff">API 文档</a>
         <span class="badge" role="status">{{ phases[state.phase] }}</span>
       </div>
     </header>
@@ -63,6 +66,7 @@ onUnmounted(monitor.stop);
           <div><Icon name="queue"/><span>排队请求</span><b>{{ waiting }}</b></div>
           <div :class="{ danger: failed.length }"><Icon name="alert"/><span>不可用节点</span><b>{{ failed.length }}</b></div>
         </section>
+        <Manager v-if="managing" :key="managing" :node="managing" @close="managing=''"/>
         <section class="fabric">
           <div class="row">
             <h3>网络拓扑 · {{ devices.length }} 台设备</h3>
@@ -71,7 +75,7 @@ onUnmounted(monitor.stop);
           <ul class="forest" aria-label="后端实例列表">
             <DeviceBranch v-for="d in devices.filter(d => !d.parent)" :key="d.id"
               :device="d" :devices="devices" :snapshot="snapshot" :selected="active?.instance_id"
-              :ready="state.phase === 'healthy'" @select="selected = $event" @chat="chat = $event"/>
+              :ready="state.phase === 'healthy'" @select="selected = $event" @chat="chat = $event" @manage="managing = $event"/>
           </ul>
           <small>悬停或轻触卡片查看标签与推流状态 · 选择推理实例查看心跳</small>
         </section>

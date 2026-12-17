@@ -1,3 +1,6 @@
 go 1.22
 
-use ./cluster-ctl/scheduler
+use (
+	./cluster-ctl/scheduler
+	./node-serv/manager
+)
