@@ -7,7 +7,8 @@ on:
         default: v0.1.0
         required: true
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'npm-v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v*', 'npm-v*']
+    branches: ['release/npm-v*']
 permissions:
   contents: read
 jobs:
@@ -26,6 +27,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version || github.ref_name }}
         run: |
+          VERSION="${VERSION#release/}"
           python3 scripts/release/build.py "${VERSION#npm-}"
           bash scripts/release/smoke.sh
       - uses: actions/upload-artifact@v4
@@ -51,7 +53,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
   npm:
-    if: github.event_name == 'push' && startsWith(github.ref_name, 'npm-v') && github.event.repository.private
+    if: github.event_name == 'push' && (startsWith(github.ref_name, 'npm-v') || startsWith(github.ref_name, 'release/npm-v')) && github.event.repository.private
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -74,7 +76,7 @@ jobs:
         run: |
           cd dist
           sha256sum -c SHA256SUMS
-          version="${GITHUB_REF_NAME#npm-v}"
+          version="${GITHUB_REF_NAME#*npm-v}"
           npm publish ./dist-infer.tgz --registry=https://npm.pkg.github.com --access restricted --ignore-scripts
           gh api users/Cosine16/packages/npm/dist-infer --jq '{visibility, repository: .repository.full_name}' | tee metadata.json
           jq -e '.visibility == "private" and .repository == "Cosine16/Dist-Infer"' metadata.json
