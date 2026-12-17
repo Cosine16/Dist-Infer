@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/transport"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
@@ -45,8 +46,7 @@ func testRuntime(t *testing.T) (config.Config, *scheduler.DispatchState, context
 			Backends:      []config.ModelBackend{{InstanceID: "gpu-a", BackendModel: "backend-name"}},
 		}},
 	}
-	checker := scheduler.NewHealthChecker(cfg, runtime.NewHealthProbe(cfg.HealthCheckTimeout.Duration).Check)
-	state := scheduler.NewDispatchState(cfg, checker)
+	state := scheduler.NewDispatchState(cfg)
 	requestCtx, cancelRequests := context.WithCancel(context.Background())
 	t.Cleanup(cancelRequests)
 	return cfg, state, requestCtx, cancelRequests
@@ -84,7 +84,8 @@ func serveLoopback(t *testing.T, handler http.Handler, requestCtx context.Contex
 
 func TestDrainSchedulerWarmShutdown(t *testing.T) {
 	cfg, state, requestCtx, cancelRequests := testRuntime(t)
-	handler := transport.NewHandler(cfg, state, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	registry := discovery.New(cfg, state)
+	handler := transport.NewHandler(cfg, state, registry, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	server, address := serveLoopback(t, handler, requestCtx)
 	stopHealth, healthWG := testHealthPair()
 	signals := make(chan os.Signal, 1)

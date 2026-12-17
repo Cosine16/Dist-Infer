@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 )
@@ -29,6 +30,7 @@ func monitorAssetFS() fs.FS {
 }
 
 type monitorHandler struct {
+	registry        *discovery.Registry
 	probeInterval   time.Duration
 	instanceID      string
 	refreshInterval time.Duration
@@ -45,6 +47,7 @@ type monitorHandler struct {
 // only after a restart.
 type monitorStatus struct {
 	scheduler.Observation
+	discovery.Snapshot
 	ProbeIntervalMS int64  `json:"probe_interval_ms"`
 	InstanceID      string `json:"instance_id"`
 	Alive           bool   `json:"alive"`
@@ -60,13 +63,14 @@ type monitorConfiguration struct {
 	ModelIDs   []string `json:"model_ids"`
 }
 
-func newMonitorHandler(cfg config.Config, state *scheduler.DispatchState) monitorHandler {
+func newMonitorHandler(cfg config.Config, state *scheduler.DispatchState, registry *discovery.Registry) monitorHandler {
 	modelIDs := make([]string, 0, len(cfg.Models))
 	for _, model := range cfg.Models {
 		modelIDs = append(modelIDs, model.ID)
 	}
 	sort.Strings(modelIDs)
 	return monitorHandler{
+		registry:        registry,
 		probeInterval:   cfg.HealthCheckInterval.Duration,
 		instanceID:      cfg.Monitor.InstanceID,
 		refreshInterval: cfg.Monitor.RefreshInterval.Duration,
@@ -116,9 +120,11 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// flips to false once shutdown drain begins.
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, monitorStatus{
-		Observation: h.state.Observe(), ProbeIntervalMS: h.probeInterval.Milliseconds(),
-		InstanceID: h.instanceID,
-		Alive:      true,
+		Snapshot:        h.registry.Snapshot(),
+		Observation:     h.state.Observe(),
+		ProbeIntervalMS: h.probeInterval.Milliseconds(),
+		InstanceID:      h.instanceID,
+		Alive:           true,
 
 		RefreshIntervalMS: h.refreshInterval.Milliseconds(),
 		Configuration: monitorConfiguration{

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/node/runtime"
@@ -45,10 +46,12 @@ func testConfig(backendURL string) config.Config {
 }
 
 func newTestHandler(cfg config.Config, logs io.Writer) http.Handler {
-	checker := scheduler.NewHealthChecker(cfg, func(context.Context, string) bool { return true })
-	state := scheduler.NewDispatchState(cfg, checker)
-	checker.ProbeOnce(context.Background())
-	return NewHandler(cfg, state, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), slog.New(slog.NewJSONHandler(logs, nil)))
+	state := scheduler.NewDispatchState(cfg)
+	registry := discovery.New(cfg, state)
+	for _, i := range cfg.Instances {
+		state.ObserveProbe(context.Background(), i.ID, func() (bool, string) { return true, "" })
+	}
+	return NewHandler(cfg, state, registry, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), slog.New(slog.NewJSONHandler(logs, nil)))
 }
 
 func performRequest(handler http.Handler, body string) *httptest.ResponseRecorder {

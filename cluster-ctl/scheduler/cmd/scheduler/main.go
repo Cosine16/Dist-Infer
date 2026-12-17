@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/transport"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
@@ -48,8 +49,8 @@ func main() {
 	requestCtx, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
 
-	checker := scheduler.NewHealthChecker(cfg, runtime.NewHealthProbe(cfg.HealthCheckTimeout.Duration).Check)
-	state := scheduler.NewDispatchState(cfg, checker)
+	state := scheduler.NewDispatchState(cfg)
+	registry := discovery.New(cfg, state)
 
 	// Health probing runs only under this main-owned cancellable lifecycle;
 	// when the server stops, polling is canceled and awaited before exit.
@@ -58,12 +59,12 @@ func main() {
 	healthWG.Add(1)
 	go func() {
 		defer healthWG.Done()
-		checker.Run(healthCtx)
+		registry.Run(healthCtx)
 	}()
 
 	server := &http.Server{
 		Addr:    cfg.ListenAddress,
-		Handler: transport.NewHandler(cfg, state, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), logger),
+		Handler: transport.NewHandler(cfg, state, registry, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), logger),
 		// Bound every request lifetime by the application context without
 		// per-request bookkeeping in the handler.
 		BaseContext:       func(net.Listener) context.Context { return requestCtx },

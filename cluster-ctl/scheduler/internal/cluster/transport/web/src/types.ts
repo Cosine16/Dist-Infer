@@ -26,7 +26,26 @@ export interface MonitorConfiguration {
   model_ids: string[];
 }
 
+export interface Service {
+  instance: string;
+  models: string[];
+  auto: boolean;
+}
+
+export interface Device {
+  id: string;
+  label: string;
+  kind: "pc" | "board" | "server";
+  tags: string[];
+  services: Service[];
+  parent: string;
+  link: string;
+  stream_configured: boolean;
+}
+
 export interface MonitorStatus {
+  devices?: Device[];
+  streams?: Record<string, boolean | null>;
   instance_id: string;
   alive: boolean;
   ready: boolean;

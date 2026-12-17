@@ -92,6 +92,7 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 // query, or a fragment. MaxConcurrency is the number of executions the
 // instance may run at once, shared by every model mapped to it.
 type Instance struct {
+	DiscoverLlama  bool
 	ID             string
 	URL            string
 	HealthURL      string
@@ -120,6 +121,7 @@ type ModelBackend struct {
 
 // MonitorConfig controls the single-instance browser monitor.
 type MonitorConfig struct {
+	Devices         []Device `json:"devices,omitempty"`
 	InstanceID      string   `json:"instance_id"`
 	RefreshInterval Duration `json:"refresh_interval"`
 }
@@ -189,6 +191,7 @@ type fileBackend struct {
 }
 
 type fileInstance struct {
+	DiscoverLlama  bool            `json:"discover_llama"`
 	ID             string          `json:"id"`
 	URL            string          `json:"url"`
 	HealthPath     json.RawMessage `json:"health_path"`
@@ -284,7 +287,7 @@ func normalize(raw fileConfig) (Config, error) {
 	case !legacy && !canonical:
 		return Config{}, errors.New("one of backend or backends is required")
 	}
-	if len(raw.Models) == 0 {
+	if legacy && len(raw.Models) == 0 {
 		return Config{}, errors.New("models must contain at least one model")
 	}
 
@@ -334,6 +337,11 @@ func normalize(raw fileConfig) (Config, error) {
 		return Config{}, err
 	}
 	cfg.Instances = instances
+	for _, i := range instances {
+		if i.DiscoverLlama {
+			cfg.Models = append(cfg.Models, Model{ID: i.ID, QueueCapacity: DefaultQueueCapacity, QueueTimeout: Duration{DefaultQueueTimeout}, Backends: []ModelBackend{{InstanceID: i.ID}}})
+		}
+	}
 	for _, model := range raw.Models {
 		if model.BackendModel != nil {
 			return Config{}, fmt.Errorf("model %q must not use backend_model together with the canonical backends form", model.ID)
@@ -468,7 +476,7 @@ func normalizeInstances(fileInstances []fileInstance) ([]Instance, error) {
 			}
 			maxConcurrency = *configured
 		}
-		instances = append(instances, Instance{ID: entry.ID, URL: entry.URL, HealthURL: healthURL, MaxConcurrency: maxConcurrency})
+		instances = append(instances, Instance{DiscoverLlama: entry.DiscoverLlama, ID: entry.ID, URL: entry.URL, HealthURL: healthURL, MaxConcurrency: maxConcurrency})
 	}
 	return instances, nil
 }
@@ -533,6 +541,9 @@ func (c Config) validate() error {
 	if c.MaxQueueTimeout() > time.Duration(math.MaxInt64)-c.ExecutionTimeout.Duration-ServerWriteTimeoutSlack {
 		return errors.New("queue_timeout and execution_timeout together exceed the supported maximum duration")
 	}
+	if err := c.validateDevices(); err != nil {
+		return err
+	}
 	return c.validateModels()
 }
 
@@ -550,9 +561,9 @@ func (c Config) validateModels() error {
 	if len(c.Models) == 0 {
 		return errors.New("models must contain at least one model")
 	}
-	instances := make(map[string]struct{}, len(c.Instances))
+	instances := make(map[string]bool, len(c.Instances))
 	for _, instance := range c.Instances {
-		instances[instance.ID] = struct{}{}
+		instances[instance.ID] = instance.DiscoverLlama
 	}
 	seen := make(map[string]struct{}, len(c.Models))
 	for _, model := range c.Models {
@@ -583,6 +594,12 @@ func (c Config) validateModels() error {
 				return fmt.Errorf("model %q maps backend instance %q more than once", model.ID, mapping.InstanceID)
 			}
 			mapped[mapping.InstanceID] = struct{}{}
+			if instances[mapping.InstanceID] {
+				if model.ID != mapping.InstanceID || mapping.BackendModel != "" {
+					return errors.New("automatic instance cannot have manual mappings")
+				}
+				continue
+			}
 			if strings.TrimSpace(mapping.BackendModel) == "" {
 				return fmt.Errorf("backend_model for model %q must be non-empty", model.ID)
 			}

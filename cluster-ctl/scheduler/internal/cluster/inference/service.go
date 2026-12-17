@@ -20,6 +20,7 @@ type Backend interface {
 // Service shares one dispatch state across concurrent requests. Both fields are
 // required and must remain unchanged while serving requests.
 type Service struct {
+	Target  string // Optional instance pin. Empty selects normal service scheduling.
 	State   *scheduler.DispatchState
 	Backend Backend
 }
@@ -48,7 +49,7 @@ func (s Service) Chat(ctx context.Context, id string, request runtime.ChatReques
 	var result Result
 	attempt := &result.Attempt
 	attempt.Model = model
-	attempt.QueueWait, result.Rejected = s.State.Dispatch(ctx, id, model, func(instance config.Instance, mapped string) (bool, string) {
+	attempt.QueueWait, result.Rejected = s.State.Dispatch(ctx, id, model, s.Target, func(instance config.Instance, mapped string) (bool, string) {
 		request.Model = mapped
 		attempt.Instance = instance.ID
 		attempt.Dispatched = true

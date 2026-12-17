@@ -18,7 +18,7 @@ export function diagnosis(node: MonitorBackendInstance) {
 
 export const events = new Map([
   ["completed", "推理完成"], ["available", "节点可用"], ["demoted", "执行异常，暂停分配"],
-  ["probe_failed", "心跳失败"], ["queue_timeout", "排队超时"], ["queue_full", "队列已满"],
+  ["probe_failed", "心跳失败"], ["queue_timeout", "排队超时"], ["instance_busy", "指定实例繁忙或不可用"], ["queue_full", "队列已满"],
   ["backend_unavailable", "连接失败或请求取消"], ["backend_timeout", "推理超时"],
   ["backend_error", "推理响应异常"], ["internal_error", "内部错误"],
   ["scheduler_shutting_down", "调度器正在关闭"], ["canceled", "请求已取消"],
