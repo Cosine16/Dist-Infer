@@ -44,6 +44,7 @@ export interface Device {
 }
 
 export interface MonitorStatus {
+  session?: string;
   devices?: Device[];
   streams?: Record<string, boolean | null>;
   instance_id: string;

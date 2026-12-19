@@ -2,10 +2,59 @@ openapi: 3.1.0
 info:
   title: Dist Infer Cluster
   version: '1.0.0'
-  description: 注册用加入令牌，心跳与同步用节点令牌，其他操作用管理员令牌。
+  description: 注册用加入令牌，心跳与同步用节点令牌，其他节点操作用管理员令牌。监视接口只读，不需要令牌。
 servers: [{url: /api/v1}]
 security: [{bearer: []}]
 paths:
+  /monitor/requests:
+    get:
+      summary: 最近完成的推理请求，按完成时间倒序
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/MonitorSession'}
+      responses:
+        '200':
+          description: 当前进程的历史摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session, requests]
+                properties:
+                  session: {type: string}
+                  requests:
+                    type: array
+                    maxItems: 128
+                    items: {$ref: '#/components/schemas/TraceSummary'}
+        '409': {description: 调度器已重启，快照过期}
+  /monitor/requests/{id}:
+    get:
+      summary: 查看处理中或已结束的请求及选择实例时的快照
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/MonitorSession'}
+        - {name: id, in: path, required: true, schema: {type: string, pattern: '^req-[0-9a-f]{16}$'}}
+      responses:
+        '200':
+          description: 单个请求按时间排列的阶段，耗时为自接收起的累计微秒
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/TraceSummary'}
+                  - type: object
+                    required: [session, steps, truncated, unsuccessful_rechecks]
+                    properties:
+                      session: {type: string}
+                      truncated: {type: boolean, description: 已省略候选或缩短公开标签}
+                      unsuccessful_rechecks: {type: integer, minimum: 0}
+                      steps:
+                        type: array
+                        maxItems: 8
+                        items: {$ref: '#/components/schemas/TraceStep'}
+        '404': {description: 未知请求或已超出淘汰索引}
+        '409': {description: 调度器已重启，快照过期}
+        '410': {description: 请求已淘汰，仅追记最近 256 个淘汰编号}
   /nodes/register:
     post:
       summary: 注册节点
@@ -709,7 +758,44 @@ paths:
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
+  parameters:
+    MonitorSession:
+      name: X-Monitor-Session
+      in: header
+      description: 原响应或监视快照中的进程标识，省略时查询当前进程
+      schema: {type: string, pattern: '^[0-9a-f]{32}$'}
   schemas:
+    TraceSummary:
+      type: object
+      required: [id, model, started, elapsed_us, outcome]
+      properties:
+        id: {type: string, example: req-0000000000000001}
+        model: {type: string, description: 已确认的公开模型，否则为空}
+        started: {type: string, format: date-time}
+        elapsed_us: {type: integer, minimum: 0}
+        outcome:
+          type: string
+          enum: [processing, completed, validation_rejected, queue_full, queue_timeout, instance_busy, scheduler_shutting_down, canceled, backend_error, backend_timeout, backend_unavailable, internal_error]
+    TraceStep:
+      type: object
+      required: [stage, elapsed_us]
+      properties:
+        stage: {type: string, enum: [received, validation, decision, queued, dispatched, executed, finished]}
+        elapsed_us: {type: integer, minimum: 0}
+        reason: {type: string, enum: [automatic, pinned, capacity_available, fifo, no_capacity]}
+        cursor: {type: string, description: 轮询起点实例}
+        candidates:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            required: [instance, available, in_flight, capacity, reason]
+            properties:
+              instance: {type: string}
+              available: {type: boolean}
+              in_flight: {type: integer, minimum: 0}
+              capacity: {type: integer, minimum: 0}
+              reason: {type: string, enum: [unavailable, full, selected, unchecked, not_target]}
     Strings: {type: array, items: {type: string}}
     Object:
       type: object

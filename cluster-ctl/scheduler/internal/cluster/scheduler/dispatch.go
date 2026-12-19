@@ -20,6 +20,10 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 		d.mu.Unlock()
 		return 0, &Rejection{"model_not_found", "cluster model is not configured"}
 	}
+	trace := d.traces[requestID]
+	if trace != nil {
+		trace.Model = trace.label(model)
+	}
 	if target != "" {
 		found := false
 		for _, m := range d.queues[model].mappings {
@@ -34,7 +38,7 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 		}
 	}
 	d.mu.Unlock()
-	reserved, waited, denied := d.acquire(ctx, model, target)
+	reserved, waited, denied := d.acquire(ctx, model, target, trace)
 	event := Event{ID: requestID, Model: model}
 	if denied != nil {
 		event.Kind = denied.Kind
@@ -52,11 +56,15 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 	event.Instance = i.id
 	event.Kind = "internal_error"
 	d.mu.Lock()
+	trace.step("dispatched")
 	i.jobs = append(i.jobs, Job{ID: requestID, Model: model, Started: time.Now().UTC()})
 	d.mu.Unlock()
 	demote := false
 	defer func() { d.release(reserved, demote, event) }()
 	demote, event.Kind = execute(config.Instance{ID: reserved.instance.id, URL: reserved.instance.url}, reserved.backend)
+	d.mu.Lock()
+	trace.step("executed")
+	d.mu.Unlock()
 	return waited, nil
 }
 

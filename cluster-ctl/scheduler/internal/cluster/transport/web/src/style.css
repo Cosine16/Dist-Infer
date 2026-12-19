@@ -198,3 +198,6 @@ textarea { flex: 1; font: inherit; border: none; resize: none; min-width: 0; }
   .children:has(> :nth-child(2)) .wire::before { display: none; }
   .conversation { padding: 14px; }
 }
+nav { flex-wrap: wrap; }
+.trace-link { padding: 0; color: #165acb; border: none; font: 13px monospace; }
+.trace-link:hover { text-decoration: underline; }
