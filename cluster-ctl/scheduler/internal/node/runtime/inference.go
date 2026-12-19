@@ -160,10 +160,15 @@ type ChatMessage struct {
 
 // ChatRequest is the supported request forwarded to one inference instance.
 type ChatRequest struct {
-	Model       string        `json:"model"`
-	Messages    []ChatMessage `json:"messages"`
-	MaxTokens   *int          `json:"max_tokens,omitempty"`
-	Temperature *float64      `json:"temperature,omitempty"`
+	TopK          *int          `json:"top_k,omitempty"`
+	TopP          *float64      `json:"top_p,omitempty"`
+	MinP          *float64      `json:"min_p,omitempty"`
+	RepeatPenalty *float64      `json:"repeat_penalty,omitempty"`
+	Seed          *int          `json:"seed,omitempty"`
+	Model         string        `json:"model"`
+	Messages      []ChatMessage `json:"messages"`
+	MaxTokens     *int          `json:"max_tokens,omitempty"`
+	Temperature   *float64      `json:"temperature,omitempty"`
 }
 
 // ChatCompletion is a sanitized response safe to return to a cluster client.

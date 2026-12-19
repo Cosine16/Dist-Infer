@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 )
@@ -17,11 +18,12 @@ var (
 	monitorFiles embed.FS
 
 	monitorPageTemplate = template.Must(template.ParseFS(monitorFiles, "web/dist/index.html"))
-	monitorAssets       = http.StripPrefix("/assets/", http.FileServer(http.FS(monitorAssetFS())))
+	monitorDocs         = http.StripPrefix("/docs/", http.FileServer(http.FS(monitorSubFS("web/dist/assets/docs"))))
+	monitorAssets       = http.StripPrefix("/assets/", http.FileServer(http.FS(monitorSubFS("web/dist/assets"))))
 )
 
-func monitorAssetFS() fs.FS {
-	assets, err := fs.Sub(monitorFiles, "web/dist/assets")
+func monitorSubFS(dir string) fs.FS {
+	assets, err := fs.Sub(monitorFiles, dir)
 	if err != nil {
 		panic(err)
 	}
@@ -29,10 +31,10 @@ func monitorAssetFS() fs.FS {
 }
 
 type monitorHandler struct {
+	registry        *discovery.Registry
 	probeInterval   time.Duration
 	instanceID      string
 	refreshInterval time.Duration
-	modelIDs        []string
 	state           *scheduler.DispatchState
 }
 
@@ -45,6 +47,7 @@ type monitorHandler struct {
 // only after a restart.
 type monitorStatus struct {
 	scheduler.Observation
+	discovery.Snapshot
 	ProbeIntervalMS int64  `json:"probe_interval_ms"`
 	InstanceID      string `json:"instance_id"`
 	Alive           bool   `json:"alive"`
@@ -60,17 +63,12 @@ type monitorConfiguration struct {
 	ModelIDs   []string `json:"model_ids"`
 }
 
-func newMonitorHandler(cfg config.Config, state *scheduler.DispatchState) monitorHandler {
-	modelIDs := make([]string, 0, len(cfg.Models))
-	for _, model := range cfg.Models {
-		modelIDs = append(modelIDs, model.ID)
-	}
-	sort.Strings(modelIDs)
+func newMonitorHandler(cfg config.Config, state *scheduler.DispatchState, registry *discovery.Registry) monitorHandler {
 	return monitorHandler{
+		registry:        registry,
 		probeInterval:   cfg.HealthCheckInterval.Duration,
 		instanceID:      cfg.Monitor.InstanceID,
 		refreshInterval: cfg.Monitor.RefreshInterval.Duration,
-		modelIDs:        modelIDs,
 		state:           state,
 	}
 }
@@ -115,15 +113,31 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// snapshot is coherent: instances report in configured order and readiness
 	// flips to false once shutdown drain begins.
 	w.Header().Set("Cache-Control", "no-store")
+	view := h.state.Observe()
+	snap := h.registry.Snapshot()
+	ids := make([]string, 0, len(view.Waiting))
+	for id := range view.Waiting {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for id, rows := range view.Managed {
+		d := discovery.Device{ID: "manager-" + id, Label: id, Kind: "server", Tags: []string{"manager"}, Services: []discovery.Service{}}
+		for _, row := range rows {
+			d.Services = append(d.Services, discovery.Service{Instance: row.ID, Models: []string{row.Model}})
+		}
+		snap.Devices = append(snap.Devices, d)
+	}
 	writeJSON(w, http.StatusOK, monitorStatus{
-		Observation: h.state.Observe(), ProbeIntervalMS: h.probeInterval.Milliseconds(),
-		InstanceID: h.instanceID,
-		Alive:      true,
+		Snapshot:        snap,
+		Observation:     view,
+		ProbeIntervalMS: h.probeInterval.Milliseconds(),
+		InstanceID:      h.instanceID,
+		Alive:           true,
 
 		RefreshIntervalMS: h.refreshInterval.Milliseconds(),
 		Configuration: monitorConfiguration{
-			ModelCount: len(h.modelIDs),
-			ModelIDs:   h.modelIDs,
+			ModelCount: len(ids),
+			ModelIDs:   ids,
 		},
 	})
 }

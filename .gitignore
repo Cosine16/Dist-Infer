@@ -14,3 +14,4 @@ known_hosts
 
 # Local inference tools and GGUF model cache
 /.cache/
+manager-data/

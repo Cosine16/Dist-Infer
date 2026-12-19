@@ -1,0 +1,96 @@
+name: Dist Infer Linux
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Test package version (no publication)
+        default: v0.1.0
+        required: true
+  push:
+    tags: ['v*', 'npm-v*']
+    branches: ['publish/npm-v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: node-serv/manager/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build and test
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          VERSION="${VERSION#publish/}"
+          python3 scripts/release/build.py "${VERSION#npm-}"
+          bash scripts/release/smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/dist-infer*.tar.gz
+            dist/dist-infer.tgz
+            dist/install.sh
+            dist/SHA256SUMS
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'v') && github.event.repository.private
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+  npm:
+    if: github.event_name == 'push' && (startsWith(github.ref_name, 'npm-v') || startsWith(github.ref_name, 'publish/npm-v')) && github.event.repository.private
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: '@cosine16'
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - name: Publish private package and verify installation
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          version="${GITHUB_REF_NAME#*npm-v}"
+          package="@cosine16/dist-infer@$version"
+          if ! npm view "$package" version --registry=https://npm.pkg.github.com > published.txt 2> lookup.log; then
+            grep -q E404 lookup.log || { cat lookup.log; exit 1; }
+            npm publish ./dist-infer.tgz --registry=https://npm.pkg.github.com --access restricted --ignore-scripts
+          else
+            test "$(cat published.txt)" = "$version"
+            echo "Version exists; verifying without republishing."
+          fi
+          gh api users/Cosine16/packages/npm/dist-infer --jq '{visibility, repository: .repository.full_name}' | tee metadata.json
+          jq -e '.visibility == "private" and (.repository == null or .repository == "Cosine16/Dist-Infer")' metadata.json
+          npm install -g --prefix "$RUNNER_TEMP/verify" --ignore-scripts --no-audit --no-fund "@cosine16/dist-infer@$version"
+          cli="$RUNNER_TEMP/verify/bin/dist-infer"
+          test "$("$cli" version)" = "$version"
+          manifest="$RUNNER_TEMP/verify/lib/node_modules/@cosine16/dist-infer/package.json"
+          jq -e '.repository.url == "git+https://github.com/Cosine16/Dist-Infer.git"' "$manifest"
+          "$cli" version
+          "$cli" manager init -offline -dir "$RUNNER_TEMP/node-data"

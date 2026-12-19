@@ -19,7 +19,9 @@ import (
 //
 // The zero value is not usable; construct with NewDispatchState.
 type DispatchState struct {
-	mu        sync.Mutex
+	managed map[string][]Managed
+	mu      sync.Mutex
+
 	instances []*instanceState
 	byID      map[string]*instanceState
 	queues    map[string]*modelQueueState
@@ -31,9 +33,11 @@ type DispatchState struct {
 // shared by every model mapped to the instance; availability and the probe
 // version implement the health gate from the same record.
 type instanceState struct {
-	id        string
-	url       string
-	healthURL string
+	owner      string
+	discovered string
+	id         string
+	url        string
+
 	capacity  int
 	inFlight  int
 	available bool
@@ -88,11 +92,10 @@ type lease struct {
 	backend  string
 }
 
-// NewDispatchState builds the dispatch state for a validated configuration
-// and binds the health checker to it: probes update this state, and dispatch
-// reads the same records. Instances start unavailable and with full capacity.
-func NewDispatchState(cfg config.Config, checker *HealthChecker) *DispatchState {
+// NewDispatchState creates initially unavailable instances from a validated configuration.
+func NewDispatchState(cfg config.Config) *DispatchState {
 	state := &DispatchState{
+
 		byID:   make(map[string]*instanceState, len(cfg.Instances)),
 		queues: make(map[string]*modelQueueState, len(cfg.Models)),
 	}
@@ -104,22 +107,22 @@ func NewDispatchState(cfg config.Config, checker *HealthChecker) *DispatchState 
 			capacity = config.DefaultMaxConcurrency
 		}
 		record := &instanceState{
-			id:        instance.ID,
-			url:       instance.URL,
-			healthURL: instance.HealthURL,
-			capacity:  capacity,
+			id:  instance.ID,
+			url: instance.URL,
+
+			capacity: capacity,
 		}
 		state.instances = append(state.instances, record)
 		state.byID[instance.ID] = record
 	}
 	for _, model := range cfg.Models {
 		state.queues[model.ID] = &modelQueueState{
-			mappings: model.Backends,
+			mappings: slices.Clone(model.Backends),
 			capacity: model.QueueCapacity,
 			timeout:  model.QueueTimeout.Duration,
 		}
 	}
-	checker.bind(state)
+
 	return state
 }
 
@@ -132,7 +135,7 @@ func NewDispatchState(cfg config.Config, checker *HealthChecker) *DispatchState 
 // queue_timeout when the wait expires, 502 backend_unavailable when the
 // caller cancels while waiting, and 503 scheduler_shutting_down once shutdown
 // has begun.
-func (d *DispatchState) acquire(ctx context.Context, modelID string) (*lease, time.Duration, *Rejection) {
+func (d *DispatchState) acquire(ctx context.Context, modelID, target string) (*lease, time.Duration, *Rejection) {
 	if ctx.Err() != nil {
 		return nil, 0, canceledWait()
 	}
@@ -161,10 +164,15 @@ func (d *DispatchState) acquire(ctx context.Context, modelID string) (*lease, ti
 	// A request may take capacity immediately only when no earlier request is
 	// still waiting; otherwise it queues behind them even if a slot is free.
 	if len(queue.entries) == 0 {
-		if reserved := d.reserveLocked(queue); reserved != nil {
+		if reserved := d.reserveLocked(queue, target); reserved != nil {
 			d.mu.Unlock()
 			return reserved, 0, nil
 		}
+	}
+	// A pinned request must never block the shared FIFO behind a busy device.
+	if target != "" {
+		d.mu.Unlock()
+		return nil, 0, &Rejection{"instance_busy", "selected instance is busy or unavailable"}
 	}
 	if len(queue.entries) >= queue.capacity {
 		d.mu.Unlock()
@@ -260,14 +268,21 @@ func (d *DispatchState) completeRemovedLocked(queue *modelQueueState, index int,
 // reserveLocked picks the next healthy instance with free capacity in
 // round-robin order over the model's configured mappings and reserves one
 // slot on it. It returns nil when no mapped instance can take work now.
-func (d *DispatchState) reserveLocked(queue *modelQueueState) *lease {
+func (d *DispatchState) reserveLocked(queue *modelQueueState, target string) *lease {
 	count := len(queue.mappings)
 	for offset := 0; offset < count; offset++ {
 		index := (queue.cursor + offset) % count
 		mapping := queue.mappings[index]
+		if target != "" && mapping.InstanceID != target {
+			continue
+		}
 		instance := d.byID[mapping.InstanceID]
 		if instance == nil || !instance.available || instance.inFlight >= instance.capacity {
 			continue
+		}
+		// Automatic mappings resolve the model during the last successful probe.
+		if mapping.BackendModel == "" {
+			mapping.BackendModel = instance.discovered
 		}
 		instance.inFlight++
 		queue.cursor = (index + 1) % count
@@ -332,7 +347,7 @@ func (d *DispatchState) dispatchNextLocked(queue *modelQueueState) bool {
 			d.completeRemovedLocked(queue, index, dispatchTimedOut)
 			continue
 		}
-		reserved := d.reserveLocked(queue)
+		reserved := d.reserveLocked(queue, "")
 		if reserved == nil {
 			return false
 		}
@@ -400,7 +415,7 @@ func (d *DispatchState) abortProbe(instance *instanceState) {
 // available only when no demotion happened after the probe started, and
 // recovered capacity is offered to waiting queues; a failure demotes and
 // bumps the version so older probes become stale.
-func (d *DispatchState) completeProbe(instance *instanceState, started uint64, healthy bool) {
+func (d *DispatchState) completeProbe(instance *instanceState, started uint64, healthy bool, discovered string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	instance.probing = false
@@ -414,6 +429,9 @@ func (d *DispatchState) completeProbe(instance *instanceState, started uint64, h
 	}
 	instance.probes = append(instance.probes, Probe{At: time.Now().UTC(), OK: healthy})
 	if healthy {
+		if instance.healthVersion == started {
+			instance.discovered = discovered
+		}
 		if instance.healthVersion == started && !instance.available {
 			instance.available = true
 			d.recordLocked(Event{Instance: instance.id, Kind: "available"})

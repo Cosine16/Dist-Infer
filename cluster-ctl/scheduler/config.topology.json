@@ -1,0 +1,47 @@
+{
+  "listen_address": "127.0.0.1:18080",
+  "monitor": {
+    "instance_id": "local-scheduler",
+    "refresh_interval": "3s",
+    "devices": [
+      {
+        "id": "pc",
+        "label": "个人电脑",
+        "kind": "pc",
+        "tags": [
+          "调度器",
+          "本机"
+        ],
+        "instances": [
+          "local-llm"
+        ]
+      },
+      {
+        "id": "rk3566",
+        "label": "RK3566 开发板",
+        "kind": "board",
+        "tags": [
+          "Android",
+          "ARM64"
+        ],
+        "instances": [
+          "board-llm"
+        ],
+        "parent": "pc",
+        "link": "SSH 转发"
+      }
+    ]
+  },
+  "backends": [
+    {
+      "id": "local-llm",
+      "url": "http://127.0.0.1:8081/v1/chat/completions",
+      "discover_llama": true
+    },
+    {
+      "id": "board-llm",
+      "url": "http://127.0.0.1:18081/v1/chat/completions",
+      "discover_llama": true
+    }
+  ]
+}

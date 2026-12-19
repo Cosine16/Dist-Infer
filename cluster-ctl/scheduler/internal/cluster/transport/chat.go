@@ -29,7 +29,15 @@ func (h *handler) serveChat(writer http.ResponseWriter, r *http.Request, request
 		writeError(writer, http.StatusBadRequest, "invalid_request_error", message)
 		return
 	}
-	result := h.chat.Chat(r.Context(), requestID, request.toChatRequest())
+	service := h.chat
+	if targets := r.Header.Values("X-Backend-Instance"); len(targets) > 0 {
+		if len(targets) != 1 || targets[0] == "" {
+			writeError(writer, 400, "invalid_request_error", "expected one instance")
+			return
+		}
+		service.Target = targets[0]
+	}
+	result := service.Chat(r.Context(), requestID, request.toChatRequest())
 	*attempt = result.Attempt
 	writeChatResult(writer, result)
 }

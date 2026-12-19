@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/node/runtime"
@@ -170,9 +171,9 @@ func singleModel(mappings ...config.ModelBackend) []config.Model {
 // newDispatchHandler builds the handler, checker, and dispatch state without
 // arranging any health observation: every instance starts unavailable.
 func newDispatchHandler(cfg config.Config, logs io.Writer) (http.Handler, *testHealthChecker, *scheduler.DispatchState) {
-	checker := scheduler.NewHealthChecker(cfg, runtime.NewHealthProbe(cfg.HealthCheckTimeout.Duration).Check)
-	state := scheduler.NewDispatchState(cfg, checker)
-	return NewHandler(cfg, state, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), slog.New(slog.NewJSONHandler(logs, nil))), &testHealthChecker{checker, state}, state
+	state := scheduler.NewDispatchState(cfg)
+	registry := discovery.New(cfg, state)
+	return NewHandler(cfg, state, registry, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), slog.New(slog.NewJSONHandler(logs, nil))), &testHealthChecker{registry, state}, state
 }
 
 // newHealthHandler builds the handler without arranging any health
@@ -965,7 +966,7 @@ func TestStaleProbeDoesNotOverrideExecutionFailure(t *testing.T) {
 }
 
 type testHealthChecker struct {
-	*scheduler.HealthChecker
+	*discovery.Registry
 	state *scheduler.DispatchState
 }
 

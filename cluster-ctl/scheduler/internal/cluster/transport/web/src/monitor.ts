@@ -49,6 +49,15 @@ function validBackend(node: unknown) {
       isRecord(j) && timestamp(j.started) && typeof j.id === "string" && typeof j.model === "string");
 }
 
+function validDevice(d: unknown) {
+  return isRecord(d) && typeof d.id === "string" && typeof d.label === "string" &&
+    (d.kind === "pc" || d.kind === "board" || d.kind === "server") &&
+    typeof d.parent === "string" && typeof d.link === "string" &&
+    typeof d.stream_configured === "boolean" && isStringArray(d.tags) &&
+    Array.isArray(d.services) && d.services.every(s => isRecord(s) &&
+      typeof s.instance === "string" && typeof s.auto === "boolean" && isStringArray(s.models));
+}
+
 function parseMonitorStatus(value: unknown): MonitorStatus {
   if (!isRecord(value) ||
       typeof value.instance_id !== "string" ||
@@ -65,12 +74,20 @@ function parseMonitorStatus(value: unknown): MonitorStatus {
       value.configuration.model_count !== value.configuration.model_ids.length ||
       !Array.isArray(value.backend_instances) ||
       !value.backend_instances.every(validBackend) ||
+      (value.devices !== undefined && (!Array.isArray(value.devices) || !value.devices.every(validDevice))) ||
+      (value.streams !== undefined && (!isRecord(value.streams) ||
+        !Object.values(value.streams).every(v => v === null || typeof v === "boolean"))) ||
       !count(value.probe_interval_ms) ||
       !isRecord(value.waiting) || !Object.values(value.waiting).every(count) ||
       !Array.isArray(value.events) || !value.events.every(e =>
         isRecord(e) && timestamp(e.at) && typeof e.kind === "string" &&
         typeof e.instance === "string" && typeof e.model === "string" && typeof e.id === "string")) {
     throw new Error("invalid monitor status snapshot");
+  }
+  const seen = new Set<string>();
+  for (const d of value.devices ?? []) {
+    if (!d.id || seen.has(d.id) || (d.parent && !seen.has(d.parent))) throw new Error("invalid topology");
+    seen.add(d.id);
   }
   return value as unknown as MonitorStatus;
 }

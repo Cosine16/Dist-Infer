@@ -30,10 +30,9 @@ func TestChatRejectsUnknownModelAndDemotesAfterOneAttempt(t *testing.T) {
 		Models:    []config.Model{{ID: "chat", QueueCapacity: 1, QueueTimeout: config.Duration{Duration: 50 * time.Millisecond}, Backends: []config.ModelBackend{{InstanceID: "board", BackendModel: "private"}}}},
 	}
 	ctx := context.Background()
-	checker := scheduler.NewHealthChecker(cfg, func(context.Context, string) bool { return true })
 	backend := &testBackend{t: t}
-	service := inference.Service{State: scheduler.NewDispatchState(cfg, checker), Backend: backend}
-	checker.ProbeOnce(ctx)
+	service := inference.Service{State: scheduler.NewDispatchState(cfg), Backend: backend}
+	service.State.ObserveProbe(ctx, "board", func() (bool, string) { return true, "" })
 	unknown := service.Chat(ctx, "unknown", runtime.ChatRequest{Model: "missing"})
 	if unknown.Rejected == nil || unknown.Rejected.Kind != "model_not_found" || unknown.Attempt.Dispatched || backend.calls != 0 {
 		t.Fatalf("unknown model: %+v", unknown)

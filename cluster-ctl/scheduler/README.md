@@ -4,7 +4,7 @@ A standard-library Go HTTP service that forwards nonstreaming text chat requests
 
 ## Repository workspace
 
-Open the repository root in VS Code. The root [Go workspace](../../go.work) includes only the scheduler module. Run these checks from the repository root:
+Open the repository root in VS Code. The root [Go workspace](../../go.work) includes Scheduler and [Node Manager](../../node-serv/manager/README.md). Static backends remain supported; for a cluster without static backends, see the [managed-only configuration](../../node-serv/manager/configs/scheduler.json). Manager owns model downloads and processes; Scheduler exposes the [management API](../../docs/api/cluster.openapi.yaml) and routes inference directly. Run these checks from the repository root:
 
 ```sh
 go test -count=1 ./cluster-ctl/scheduler/...
@@ -48,10 +48,19 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ## Package layout
 
+- [节点注册与发现](internal/cluster/discovery/) 负责启动时登记设备与服务、定期检查实例、识别 llama.cpp 模型并读取推流状态。
 - [Cluster scheduler](internal/cluster/scheduler/) owns admission, queues, capacity, and availability.
 - [Cluster transport](internal/cluster/transport/) owns the public HTTP API and embedded monitor.
-- [Node runtime](internal/node/runtime/) calls and probes already-running inference instances.
+- [Node runtime](internal/node/runtime/) calls already-running inference instances.
 - [Node agent](internal/node/agent/) documents the future machine-level boundary; no agent process is required.
+
+### 节点注册与发现
+
+进程入口用同一份已校验配置创建调度状态和 `discovery.Registry`。注册表在启动时建立设备、实例与公开模型的关联。没有设备列表时，每个推理实例独立登记。新增设备或修改连接关系需要更新配置并重启。当前没有远程自注册接口，也不扫描局域网。
+
+`Registry.Run` 为每个推理实例和推流状态源独立轮询。调度器实现 `discovery.Observer`，在网络请求前记录健康版本，完成后在调度锁内更新可用性与模型映射，防止过期结果撤销执行失败引起的降级。推流状态独立更新，不影响推理分配。监视器合并 `Registry.Snapshot()` 和调度状态，读取快照不会发起网络探测。退出时主进程取消轮询并等待探测结束。
+
+独立验证可在调度器目录运行 `go test -count=1 ./internal/cluster/discovery`。
 
 ## Static configuration
 
@@ -74,7 +83,9 @@ Configuration is loaded and fully validated once at startup. Restart to change i
 | `backends[].url` | Yes | Absolute `http` or `https` chat-completions URL with a nonempty host. Numeric ports must be 1–65535. An omitted port uses the scheme default. Userinfo, queries, and fragments are disallowed |
 | `backends[].health_path` | No | `"/health"`; root-relative URI path on the same origin with a single leading `/`. Queries, fragments, backslashes (raw or percent-encoded), scheme-relative or absolute URLs, invalid percent escapes, empty strings, and explicit `null` are rejected. Valid percent-encoded segments are sent exactly once |
 | `backends[].max_concurrency` | No | `1`; positive integer. The number of executions this instance may run at once, **shared by every model mapped to it**. One ID is one already-running execution endpoint: two `backends[]` entries with the exact same chat URL are rejected, so a copied endpoint cannot claim a second independent capacity allocation; map additional models to the same instance instead |
-| `models` | Yes | At least one mapping; public `id` values must be unique |
+| `backends[].discover_llama` | No | Enables single-model discovery under the instance ID |
+| `monitor.devices` | No | Physical devices and their connections, described below |
+| `models` | Conditional | At least one manual or automatically generated mapping is required. Public IDs must be unique |
 | `models[].id` | Yes | Nonempty cluster model ID without surrounding whitespace |
 | `models[].backends` | Yes | At least one mapping; each instance may appear at most once per model. The configured order is the selection order |
 | `models[].backends[].instance_id` | Yes | A configured `backends[].id` |
@@ -131,7 +142,16 @@ The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at
 
 ### 集群监视器
 
-每个节点对应一个配置的推理实例。选择节点可查看执行中的请求、并发上限、最近心跳和异常排查建议。下方日志、作业与异常页签共用独立的节点筛选器。手动刷新只读取快照，不触发额外探测。调度器继续按原有健康检查规则暂停和恢复分配。
+在 `cluster-ctl/scheduler` 目录运行 `go run ./cmd/scheduler -config ./config.topology.json`，打开 http://127.0.0.1:18080/ 。
+
+[双节点示例](config.topology.json)使用本机 8081 和[开发板的 SSH 转发端口 18081](../../node-serv/AIoT-rk3566/inference/README.md)。服务未启动时卡片仍显示，识别成功后启用对话。原有[手动配置](config.example.json)继续可用。
+
+- 在 `monitor.devices` 中按父节点优先的顺序填写公开的 `id`、显示名 `label`、设备类型 `kind`（pc、board、server）、可选标签 `tags` 和实例 ID 列表 `instances`。每个实例必须恰好归属一台设备。只有推流服务的设备可以留空实例列表。用 `parent` 和 `link` 指明上游设备和连接名称。连线展示配置关系，不代表实时网络质量。省略设备列表时，每个实例独立显示。
+- 推流服务可提供只读 HTTP 状态地址 `stream_status_url`，返回 application/json 格式的 `{"streaming":true}` 或 `{"streaming":false}`。调度器按健康检查周期独立读取，不跟随重定向。快照中的 `streams` 按设备 ID 记录结果。失败或缺值表示未知，未配置时显示未接入。状态地址不会出现在页面。
+- 自动模式只访问事先配置的服务地址。每次健康检查成功后，按 [llama.cpp 服务接口](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)读取同源根路径 `/props` 和 `/v1/models`。要求正数 total_slots、default_generation_settings.n_ctx 和唯一非空模型 ID。识别依据是接口特征，不能证明服务身份。自动实例以实例 ID 作为公开模型别名，实际模型名只在内存中使用。识别失败时停止分配，下次检查自动重试。多模型服务使用手动映射，同一实例不可混用两种模式。
+- 快照中的 `devices[].services` 包含实例 ID、公开模型列表和自动识别开关。对话通过 `POST /v1/chat/completions` 携带 `X-Backend-Instance` 固定目标。模型不匹配返回 404，目标不可用、满载或已有排队请求时立即返回 503，不转发到其他实例。省略请求头沿用原有排队和轮询。页面以非流式方式发送完整对话历史，超出模型上下文时可新建对话。关闭窗口或切换模型会清空历史。
+
+选择节点可查看执行中的请求、并发上限、最近心跳和异常排查建议。下方日志、作业与异常页签共用独立的节点筛选器。手动刷新只读取快照，不触发额外探测。调度器继续按原有健康检查规则暂停和恢复分配。
 
 | 快照字段 | 含义 |
 | --- | --- |
@@ -145,7 +165,7 @@ The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at
 
 The page shows scheduler process/readiness state separately from each backend instance's availability. It refreshes at the configured interval, offers a manual refresh, and aborts a status request after one interval so a hung request cannot block later refreshes. It uses its own last-successful reception time rather than the board clock: after three intervals without a successful snapshot it displays `状态过期`, and a failed or timed-out request displays `监视中断 / 未知`. In both cases the last successful snapshot remains explicitly labelled instead of being presented as current.
 
-Frontend source lives in `internal/cluster/transport/web`. For UI development, start the scheduler and run `npm ci && npm run dev` in that directory; Vite serves the development page and proxies `/api` to `127.0.0.1:8080`. After frontend changes, run `npm run typecheck`, `npm test`, and `npm run build`, then include the synchronized `dist` output with the source changes. Go embeds this committed output, so production still runs as one process.
+Frontend source lives in `internal/cluster/transport/web`. For UI development, start the scheduler and run `npm ci && npm run dev` in that directory; Vite serves the development page and proxies `/api` and `/v1` to `127.0.0.1:8080`. After frontend changes, run `npm run typecheck`, `npm test`, and `npm run build`, then include the synchronized `dist` output with the source changes. Go embeds this committed output, so production still runs as one process.
 
 ## Supported inference request contract
 
@@ -157,6 +177,7 @@ For inference, only `POST /v1/chat/completions` is supported. Query parameters a
 - `messages[].content`: required, nonempty JSON string. Arrays and other multimodal shapes are rejected.
 - `max_tokens`: optional positive integer; explicit `null` is rejected.
 - `temperature`: optional number from 0 through 2 inclusive; explicit `null` is rejected.
+- `top_k` (nonnegative integer), `top_p` and `min_p` (0–1), `repeat_penalty` (nonnegative), and `seed` (integer ≥ −1) are optional. Explicit nulls are invalid. Omitted fields keep backend defaults.
 
 Every other field is rejected rather than ignored, including `stream` (even when `false`), `tools`, `tool_choice`, response-format controls, and message `tool_calls`. This service never produces a streaming response.
 
@@ -223,4 +244,6 @@ A later ECS x86_64 loopback baseline (SmolLM2-135M, HTTP 200, one dispatch in 28
 
 ## Deliberately out of scope
 
-Persistent jobs, node registration and remote lifecycle control, authentication/TLS, streaming, tools, and multimodal input belong to later work. Selection is round robin over configured mappings — there is no load-based selection — and node monitoring is not part of this slice.
+Chat requests use round robin, not load-based selection. Streaming, tools, multimodal input and persistent inference jobs are not supported. Management authentication does not protect the chat endpoint.
+
+Linux: [ECS installation, packaging and releases](../../docs/guides/linux-release.md). Open the embedded API reference at `/docs/`.

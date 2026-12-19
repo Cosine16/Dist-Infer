@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from "vue";
 import { startMonitor } from "./monitor";
+import DeviceBranch from "./DeviceBranch.vue";
+import Chat from "./Chat.vue";
+import Manager from "./Manager.vue";
+const managing = ref("");
+import type { Device, Service } from "./types";
 import NodePanel from "./NodePanel.vue";
 import Activity from "./Activity.vue";
 import Icon from "./Icon.vue";
@@ -15,6 +20,11 @@ const phases = {
   unknown: "监视中断 / 未知", loading: "正在加载",
 };
 const nodes = computed(() => snapshot.value?.backend_instances ?? []);
+const chat = ref<Service>();
+const devices = computed<Device[]>(() => snapshot.value?.devices ?? nodes.value.map(n => ({
+  id: n.instance_id, label: n.instance_id, kind: "server", tags: [], parent: "", link: "",
+  stream_configured: false, services: [{ instance: n.instance_id, auto: false, models: [] }],
+})));
 const failed = computed(() => nodes.value.filter(n => !n.available));
 const jobs = computed(() => nodes.value.flatMap(n =>
   n.jobs.map(job => ({ ...job, instance: n.instance_id }))));
@@ -33,6 +43,7 @@ onUnmounted(monitor.stop);
         <Icon name="logo" />
         <b>Dist Infer</b>
         <h1>服务调度监视器</h1>
+        <a href="/docs/" style="color:#65dfff">API 文档</a>
         <span class="badge" role="status">{{ phases[state.phase] }}</span>
       </div>
     </header>
@@ -55,30 +66,25 @@ onUnmounted(monitor.stop);
           <div><Icon name="queue"/><span>排队请求</span><b>{{ waiting }}</b></div>
           <div :class="{ danger: failed.length }"><Icon name="alert"/><span>不可用节点</span><b>{{ failed.length }}</b></div>
         </section>
-        <div class="grid">
-          <section class="box tree">
-            <div class="row title"><h3>集群节点</h3><small>执行中 / 并发上限</small></div>
-            <div class="root row">
-              <Icon name="logo"/>
-              <div><strong>{{ snapshot.instance_id }}</strong>
-                <small>调度器 · {{ snapshot.alive ? "存活" : "未存活" }} · {{ snapshot.ready ? "接受请求" : "暂停接入" }}</small>
-              </div>
-            </div>
-            <ul v-if="nodes.length" aria-label="后端实例列表">
-              <li v-for="n in nodes" :key="n.instance_id">
-                <button :aria-pressed="n === active" @click="selected = n.instance_id">
-                  <Icon name="server"/>
-                  <strong>{{ n.instance_id }}</strong>
-                  <span class="pill" :class="{ danger: !n.available }">{{ n.available ? "可用" : "不可用" }}</span>
-                  <code>{{ n.jobs.length }} / {{ n.capacity }}</code>
-                </button>
-              </li>
-            </ul>
-            <p v-else class="empty-state">暂无后端实例</p>
-          </section>
+        <Manager v-if="managing" :key="managing" :node="managing" @close="managing=''"/>
+        <section class="fabric">
+          <div class="row">
+            <h3>网络拓扑 · {{ devices.length }} 台设备</h3>
+            <small>{{ snapshot.instance_id }} · {{ snapshot.alive ? "存活" : "未存活" }} · {{ snapshot.ready ? "接受请求" : "暂停接入" }}</small>
+          </div>
+          <ul class="forest" aria-label="后端实例列表">
+            <DeviceBranch v-for="d in devices.filter(d => !d.parent)" :key="d.id"
+              :device="d" :devices="devices" :snapshot="snapshot" :selected="active?.instance_id"
+              :ready="state.phase === 'healthy'" @select="selected = $event" @chat="chat = $event" @manage="managing = $event"/>
+          </ul>
+          <small>悬停或轻触卡片查看标签与推流状态 · 选择推理实例查看心跳</small>
+        </section>
+        <Chat v-if="chat" :service="chat" :enabled="state.phase === 'healthy' &&
+          nodes.some(n => n.instance_id === chat?.instance && n.available)" @close="chat = undefined"/>
+        <div class="diagnostics">
           <NodePanel v-if="active" :node="active" :snapshot="snapshot"/>
+          <Activity :snapshot="snapshot" :jobs="jobs" :failed="failed"/>
         </div>
-        <Activity :snapshot="snapshot" :jobs="jobs" :failed="failed"/>
         <section class="box models">
           <strong>公开模型数 · {{ snapshot.configuration.model_count }} 个</strong>
           <ul aria-label="公开模型列表">

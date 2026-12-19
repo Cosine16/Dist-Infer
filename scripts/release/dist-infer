@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+base=$(dirname "$(readlink -f "$0")")
+case $(uname -m) in
+  x86_64) bin=$base/linux-amd64 ;;
+  aarch64|arm64) bin=$base/linux-arm64 ;;
+  *) echo "Unsupported architecture" >&2; exit 1 ;;
+esac
+data=${DIST_INFER_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/dist-infer}
+case ${1:-help} in
+  scheduler)
+    shift
+    if (( $# == 0 )); then set -- -config "$base/scheduler.json"; fi
+    exec "$bin/scheduler" "$@" ;;
+  manager) shift; exec "$bin/manager" "$@" ;;
+  version|--version) grep '"version":' "$base/package.json" | cut -d '"' -f4 ;;
+  up)
+    if (: >/dev/tcp/127.0.0.1/8080) 2>/dev/null; then
+      echo "Scheduler port 8080 is in use" >&2
+      exit 1
+    fi
+    umask 077
+    mkdir -p "$data"
+    exec 9>"$data/up.lock"
+    flock -n 9 || { echo "Already running: $data" >&2; exit 1; }
+    for key in admin join node; do
+      if [[ ! -s $data/$key.token ]]; then
+        od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$data/$key.token"
+      fi
+    done
+    if [[ ! -f $data/node/config.json ]]; then
+      "$bin/manager" join -dir "$data/node" -server http://127.0.0.1:8080
+    fi
+    echo "Monitor: http://127.0.0.1:8080/   API: http://127.0.0.1:8080/docs/"
+    echo "Admin token file: $data/admin.token"
+    unset CLUSTER_TLS_CERT CLUSTER_TLS_KEY CLUSTER_ALLOW_HTTP MANAGER_TOKEN CLUSTER_ADMIN_TOKEN
+    export CLUSTER_JOIN_TOKEN="$(<"$data/join.token")"
+    CLUSTER_ADMIN_TOKEN="$(<"$data/admin.token")" "$bin/scheduler" -config "$base/scheduler.json" &
+    ctl=$!
+    cleanup() {
+      trap - EXIT INT TERM
+      kill "$ctl" ${node:+"$node"} 2>/dev/null || true
+      wait || true
+    }
+    trap cleanup EXIT
+    trap 'exit 0' INT TERM
+    # Do not send registration credentials until our scheduler is listening.
+    for attempt in {1..100}; do
+      kill -0 "$ctl" || exit 1
+      if (: >/dev/tcp/127.0.0.1/8080) 2>/dev/null; then break; fi
+      sleep .1
+    done
+    kill -0 "$ctl" && (: >/dev/tcp/127.0.0.1/8080) || exit 1
+    MANAGER_TOKEN="$(<"$data/node.token")" "$bin/manager" serve -dir "$data/node" &
+    node=$!
+    wait -n
+    exit 1 ;;
+  help|-h|--help) echo "dist-infer up | scheduler [-config FILE] | manager init|join|leave|doctor|status|serve [flags] | version" ;;
+  *) echo "Unknown command: $1" >&2; exit 2 ;;
+esac

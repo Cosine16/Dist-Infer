@@ -12,12 +12,29 @@ type Rejection struct{ Kind, Message string }
 
 // Dispatch selects an instance and holds its slot until execute returns.
 // The callback runs without the state lock. The callback returns a demotion decision and a public outcome code.
+// A nonempty target pins execution and rejects immediately if capacity is unavailable.
 // requestID must be unique among active requests.
-func (d *DispatchState) Dispatch(ctx context.Context, requestID, model string, execute func(config.Instance, string) (bool, string)) (time.Duration, *Rejection) {
+func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target string, execute func(config.Instance, string) (bool, string)) (time.Duration, *Rejection) {
+	d.mu.Lock()
 	if _, exists := d.queues[model]; !exists {
+		d.mu.Unlock()
 		return 0, &Rejection{"model_not_found", "cluster model is not configured"}
 	}
-	reserved, waited, denied := d.acquire(ctx, model)
+	if target != "" {
+		found := false
+		for _, m := range d.queues[model].mappings {
+			if m.InstanceID == target {
+				found = true
+				break
+			}
+		}
+		if !found {
+			d.mu.Unlock()
+			return 0, &Rejection{"model_not_found", "model unavailable on selected instance"}
+		}
+	}
+	d.mu.Unlock()
+	reserved, waited, denied := d.acquire(ctx, model, target)
 	event := Event{ID: requestID, Model: model}
 	if denied != nil {
 		event.Kind = denied.Kind

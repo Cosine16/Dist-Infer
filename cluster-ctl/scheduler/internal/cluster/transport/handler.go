@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/inference"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
@@ -26,18 +27,18 @@ type handler struct {
 // NewHandler builds a handler over the validated static configuration and the
 // dispatch state that owns instance health, capacity, and queues. Configuration
 // is expected to have passed config.Load validation, and state must come from
-// NewDispatchState with the same configuration and health checker; probing
-// starts only when the caller runs the checker, never as a side effect of this
+// NewDispatchState with the same configuration as the registry; probing
+// starts only when the caller runs the registry, never as a side effect of this
 // constructor. Every request answers to its own incoming request context; the
 // process binds the application context through http.Server.BaseContext, so no
 // per-request bookkeeping is needed here.
-func NewHandler(cfg config.Config, state *scheduler.DispatchState, executor inference.Backend, logger *slog.Logger) http.Handler {
+func NewHandler(cfg config.Config, state *scheduler.DispatchState, registry *discovery.Registry, executor inference.Backend, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &handler{
 		chat:    inference.Service{State: state, Backend: executor},
-		monitor: newMonitorHandler(cfg, state),
+		monitor: newMonitorHandler(cfg, state, registry),
 		maxBody: cfg.MaxRequestBodyBytes,
 		logger:  logger,
 	}
@@ -76,6 +77,19 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/" {
 		h.monitor.servePage(writer, r)
+		return
+	}
+	if r.URL.Path == "/docs" {
+		http.Redirect(writer, r, "/docs/", http.StatusPermanentRedirect)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/docs/") {
+		if !allowMonitorRead(writer, r) {
+			return
+		}
+		writer.Header().Set("X-Content-Type-Options", "nosniff")
+		writer.Header().Set("Cache-Control", "no-cache")
+		monitorDocs.ServeHTTP(writer, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/assets/") {
