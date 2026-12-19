@@ -1,6 +1,6 @@
 # cluster 维护者阅读指南
 
-这份导读覆盖当前 Go scheduler 和嵌入式浏览器监视器。当前实现是同步、非流式的推理转发切片：静态多后端实例、每实例执行容量、每模型有界 FIFO 队列与优雅关闭，不是已经完成的多节点异构调度平台。
+这份导读覆盖 Go Scheduler、Node Manager 和嵌入式 Vue 监视器。Scheduler 支持静态与动态实例、每实例执行容量、每模型有界 FIFO 队列和优雅关闭。
 
 ## 1. 当前边界
 
@@ -67,7 +67,13 @@ curl http://127.0.0.1:8080/api/v1/monitor/status
 - 防重叠闸门锁保证同一时间只有一轮刷新；超时竞速与 abort 共同防止挂起请求永久阻塞后续刷新。
 - 监视失败优先于过期；恢复成功前，不会因为等待更久而把失败覆盖成普通过期。
 - 控制器的首次完成 Promise 与快照的 `ready` 布尔值不是同一概念；停止周期定时器也不等于完整中止所有进行中工作。
-- 前端源码和测试位于 `internal/cluster/transport/web/src`，生产构建由 Go 从已提交的 `web/dist` 嵌入；前端变更后必须重新构建并同步产物。
+- Vue 组件与 Vitest 测试位于 `internal/cluster/transport/web/src`，生产构建由 Go 从已提交的 `web/dist` 嵌入；前端变更后必须重新构建并同步产物。
+
+### 节点在线但无法执行推理
+
+先区分静态后端和[动态发现](../../cluster-ctl/scheduler/internal/cluster/discovery/)。静态后端可独立运行。动态节点由 [Manager](../../node-serv/manager/README.md) 负责模型下载与实例生命周期，接口见[节点 API](../api/manager.openapi.yaml)。
+
+依次检查注册与心跳、Scheduler 到 Manager 的回连、模型映射、推理端口健康和空闲容量。节点心跳不能证明推理实例健康。管理接口与推理端口应部署在受信网络。当前成员记录随 Scheduler 重启丢失，移除节点后仍需处理旧加入令牌。详见 [Scheduler 运行说明](../../cluster-ctl/scheduler/README.md)。
 
 ## 6. 最小接手路线
 
@@ -82,6 +88,16 @@ go test ./internal/cluster/transport -run '^TestMonitorStatus$'
 这些测试使用本地测试后端，不需要真实模型。真实后端和 RK3566 板端联调是后续独立验证，不得从测试成功推断板端网络已经畅通。
 
 ## 7. 验证入口
+
+从仓库根运行以下命令。
+
+```sh
+go test -count=1 ./cluster-ctl/scheduler/... ./node-serv/manager/...
+go vet ./cluster-ctl/scheduler/... ./node-serv/manager/...
+go build ./cluster-ctl/scheduler/... ./node-serv/manager/...
+```
+
+前端检查从仓库根开始，修改 Vue 或 [集群 API](../api/cluster.openapi.yaml) 后同步嵌入资源。
 
 ```sh
 cd cluster-ctl/scheduler/internal/cluster/transport/web
