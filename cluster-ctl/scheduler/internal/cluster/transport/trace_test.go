@@ -2,6 +2,7 @@ package transport
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -107,23 +108,40 @@ func TestTraceQueueAndTerminals(t *testing.T) {
 	defer gate.open()
 	a := newHealthBackend(t)
 	a.setChat(func(w http.ResponseWriter, r *http.Request) { gate.wait(); normalChat(w, r) })
-	cfg := testConfig(a.server.URL)
+	b := newHealthBackend(t)
+	secondGate := newTestGate(t)
+	defer secondGate.open()
+	b.setChat(func(w http.ResponseWriter, r *http.Request) { secondGate.wait(); normalChat(w, r) })
+	cfg := queuedConfig(5*time.Second, []config.Instance{a.instance("a"), b.instance("b")}, singleModel(
+		config.ModelBackend{InstanceID: "a", BackendModel: backendModel},
+		config.ModelBackend{InstanceID: "b", BackendModel: backendModel},
+	))
 	cfg.Models[0].QueueCapacity = 2
 	cfg.Models[0].QueueTimeout.Duration = 3 * time.Second
 	h := newTestHandler(cfg, io.Discard)
 	holder := startGatedRequest(h, validRequestBody)
 	waitFor(t, "holder", func() bool { return a.chatCalls.Load() == 1 })
+	second := startGatedRequest(h, validRequestBody)
+	waitFor(t, "both busy", func() bool { return b.chatCalls.Load() == 1 })
 	queued := startGatedRequest(h, validRequestBody)
 	waitFor(t, "one waiting", func() bool { return performMonitorStatus(t, h).Waiting[publicModel] == 1 })
 	cancel, canceled := startCancellableRequest(h, validRequestBody)
 	defer cancel()
 	waitFor(t, "two waiting", func() bool { return performMonitorStatus(t, h).Waiting[publicModel] == 2 })
+	denied := pinned(h, "b", validRequestBody)
 	full := performRequest(h, validRequestBody)
 	cancel()
 	aborted := <-canceled
 	gate.open()
 	<-holder
 	completed := <-queued
+	secondGate.open()
+	<-second
+	deniedTrace := readTrace(t, h, denied.Header().Get("X-Request-ID"))
+	deniedSteps := checkStages(t, deniedTrace, "received validation finished")
+	if deniedTrace["outcome"] != "instance_busy" || deniedSteps[2]["reason"] != "fifo" {
+		t.Fatal(deniedTrace)
+	}
 	for _, tc := range []struct {
 		response        *httptest.ResponseRecorder
 		outcome, stages string
@@ -140,12 +158,18 @@ func TestTraceQueueAndTerminals(t *testing.T) {
 		if tc.response == completed && (steps[3]["reason"] != "no_capacity" || steps[4]["reason"] != "capacity_available" || steps[4]["elapsed_us"].(float64) <= steps[3]["elapsed_us"].(float64)) {
 			t.Fatal(steps)
 		}
+		if tc.response == completed {
+			candidates := steps[2]["candidates"].([]any)
+			if len(candidates) != 2 || candidates[0].(map[string]any)["reason"] != "full" || candidates[1].(map[string]any)["reason"] != "full" || steps[4]["candidates"].([]any)[0].(map[string]any)["instance"] != "a" {
+				t.Fatal(steps)
+			}
+		}
 		if tc.response == aborted && steps[2]["reason"] != "fifo" {
 			t.Fatal(steps)
 		}
 	}
 	a.setChat(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "secret failure", 500) })
-	failure := readTrace(t, h, performRequest(h, validRequestBody).Header().Get("X-Request-ID"))
+	failure := readTrace(t, h, pinned(h, "a", validRequestBody).Header().Get("X-Request-ID"))
 	data, _ := json.Marshal(failure)
 	if failure["outcome"] != "backend_error" || strings.Contains(string(data), "secret") {
 		t.Fatal(failure)
@@ -216,4 +240,50 @@ func TestTraceTimeoutEndsBeforeClientWrite(t *testing.T) {
 	}
 	gate.open()
 	<-done
+}
+
+func TestTraceTruncationKeepsPinnedWinner(t *testing.T) {
+	backend := newHealthBackend(t)
+	cfg := testConfig(backend.server.URL)
+	for n := 1; n <= 40; n++ {
+		id := fmt.Sprintf("gpu-%d", n)
+		cfg.Instances = append(cfg.Instances, backend.instance(id))
+		cfg.Models[0].Backends = append(cfg.Models[0].Backends, config.ModelBackend{InstanceID: id, BackendModel: backendModel})
+	}
+	unhealthy, _ := newHealthHandler(cfg, io.Discard)
+	rejected := pinned(unhealthy, "gpu-40", validRequestBody)
+	skipped := readTrace(t, unhealthy, rejected.Header().Get("X-Request-ID"))
+	failed := checkStages(t, skipped, "received validation decision finished")
+	last := failed[2]["candidates"].([]any)[31].(map[string]any)
+	if last["instance"] != "gpu-40" || last["reason"] != "unavailable" {
+		t.Fatal(last)
+	}
+	h := newTestHandler(cfg, io.Discard)
+	response := pinned(h, "gpu-40", validRequestBody)
+	trace := readTrace(t, h, response.Header().Get("X-Request-ID"))
+	steps := checkStages(t, trace, "received validation decision dispatched executed finished")
+	candidates := steps[2]["candidates"].([]any)
+	if trace["truncated"] != true || len(candidates) != 32 || candidates[31].(map[string]any)["instance"] != "gpu-40" || candidates[31].(map[string]any)["reason"] != "selected" {
+		t.Fatal(trace)
+	}
+}
+
+func TestTraceCanceledExecutionMatchesEvent(t *testing.T) {
+	a := newHealthBackend(t)
+	gate := newTestGate(t)
+	defer gate.open()
+	a.setChat(func(w http.ResponseWriter, r *http.Request) { gate.wait(); normalChat(w, r) })
+	h := newTestHandler(testConfig(a.server.URL), io.Discard)
+	cancel, done := startCancellableRequest(h, validRequestBody)
+	defer cancel()
+	waitFor(t, "executing", func() bool { return a.chatCalls.Load() == 1 })
+	cancel()
+	response := <-done
+	id := response.Header().Get("X-Request-ID")
+	trace := readTrace(t, h, id)
+	checkStages(t, trace, "received validation decision dispatched executed finished")
+	events := performMonitorStatus(t, h).Events
+	if e := events[len(events)-1]; e.ID != id || e.Kind != "canceled" || trace["outcome"] != e.Kind {
+		t.Fatalf("%v %v", e, trace)
+	}
 }

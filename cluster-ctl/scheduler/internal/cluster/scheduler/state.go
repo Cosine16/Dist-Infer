@@ -173,6 +173,9 @@ func (d *DispatchState) acquire(ctx context.Context, modelID, target string, tra
 			return reserved, 0, nil
 		}
 	}
+	if trace != nil && len(queue.entries) > 0 {
+		trace.blockedByFIFO = true
+	}
 	// A pinned request must never block the shared FIFO behind a busy device.
 	if target != "" {
 		d.mu.Unlock()
@@ -183,12 +186,11 @@ func (d *DispatchState) acquire(ctx context.Context, modelID, target string, tra
 		return nil, 0, queueFull()
 	}
 	if trace != nil {
-		trace.step("queued")
 		reason := "no_capacity"
-		if len(queue.entries) > 0 {
+		if trace.blockedByFIFO {
 			reason = "fifo"
 		}
-		trace.Steps[len(trace.Steps)-1].Reason = reason
+		trace.step("queued").Reason = reason
 	}
 	entry := &queueEntry{
 		trace:    trace,
@@ -289,11 +291,15 @@ func (d *DispatchState) reserveLocked(queue *modelQueueState, target string, tra
 		reason = "capacity_available"
 	}
 	count := len(queue.mappings)
+	pinnedOffset := -1
 	for offset := 0; offset < count; offset++ {
 		index := (queue.cursor + offset) % count
 		mapping := queue.mappings[index]
-		if target != "" && mapping.InstanceID != target {
-			continue
+		if target != "" {
+			if mapping.InstanceID != target {
+				continue
+			}
+			pinnedOffset = offset
 		}
 		instance := d.byID[mapping.InstanceID]
 		if instance == nil || !instance.available || instance.inFlight >= instance.capacity {
@@ -309,7 +315,7 @@ func (d *DispatchState) reserveLocked(queue *modelQueueState, target string, tra
 		return &lease{instance: instance, backend: mapping.BackendModel}
 	}
 	if !queued {
-		d.decisionLocked(trace, queue, target, -1, reason)
+		d.decisionLocked(trace, queue, target, pinnedOffset, reason)
 	} else if trace != nil {
 		// Repeated probes and unrelated releases can wake the same head indefinitely.
 		trace.Retries++

@@ -4,7 +4,7 @@ import type { MonitorStatus } from "./types";
 import { clock, events } from "./display";
 import { parseDetail, parseRecent, type Detail, type Summary } from "./traces";
 
-const props = defineProps<{ snapshot: MonitorStatus; initialId: string; stale: boolean }>();
+const props = defineProps<{ snapshot: MonitorStatus; initialId: string; stale: boolean; refreshIntervalMs: number }>();
 const selected = ref(props.initialId);
 const query = ref(props.initialId);
 const session = ref(props.snapshot.session);
@@ -44,14 +44,21 @@ watch([() => props.snapshot, refresh], async (_, __, cleanup) => {
     return;
   }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), props.snapshot.refresh_interval_ms);
-  let obsolete = false;
-  cleanup(() => { obsolete = true; controller.abort(); clearTimeout(timeout); });
+  const generation = refresh.value;
+  let pending = true;
+  // A new status snapshot can supersede a hung read before its timeout fires.
+  // Retain the warning until a validated response arrives for this selection.
+  function abort() {
+    if (pending && generation === refresh.value) warning.value = "快照过期，请求记录刷新超时";
+    controller.abort();
+  }
+  const timeout = setTimeout(abort, props.refreshIntervalMs);
+  cleanup(() => { abort(); clearTimeout(timeout); });
   try {
     const response = await fetch("/api/v1/monitor/requests" + (id ? "/" + encodeURIComponent(id) : ""), {
       headers: { "X-Monitor-Session": current }, cache: "no-store", signal: controller.signal,
     });
-    if (obsolete) return;
+    if (controller.signal.aborted) return;
     if ([409, 410, 404].includes(response.status)) {
       detail.value = recent.value = undefined;
       warning.value = response.status === 409 ? "快照过期，调度器已重启" :
@@ -60,13 +67,14 @@ watch([() => props.snapshot, refresh], async (_, __, cleanup) => {
     }
     if (!response.ok) throw new Error();
     const value = await response.json();
-    if (obsolete) return;
+    if (controller.signal.aborted) return;
     if (id) detail.value = parseDetail(value, current, id);
     else recent.value = parseRecent(value, current);
     warning.value = "";
   } catch {
-    if (!obsolete) warning.value = "快照过期，无法验证最新请求记录";
+    if (!controller.signal.aborted) warning.value = "快照过期，无法验证最新请求记录";
   } finally {
+    pending = false;
     clearTimeout(timeout);
   }
 }, { immediate: true });
@@ -91,7 +99,7 @@ watch([() => props.snapshot, refresh], async (_, __, cleanup) => {
     <ol>
       <li v-for="(s,i) in detail.steps" :key="i">
         <div class="row">
-          <strong>{{ labels.get(s.stage) }} <span v-if="s.reason">· {{ labels.get(s.reason) }}</span></strong>
+          <strong>{{ labels.get(s.stage) }} <span v-if="s.reason">· {{ s.stage === "finished" && s.reason === "fifo" ? "已有前序请求，不可插队" : labels.get(s.reason) }}</span></strong>
           <small>+{{ ms(s.elapsed_us) }}</small>
         </div>
         <small v-if="s.stage === 'queued' || s.stage === 'dispatched'">

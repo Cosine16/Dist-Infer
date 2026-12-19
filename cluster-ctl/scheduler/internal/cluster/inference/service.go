@@ -58,7 +58,7 @@ func (s Service) Chat(ctx context.Context, id string, request runtime.ChatReques
 		result.Completion, result.Failed, demote = s.Backend.Execute(ctx, id, model, instance, request)
 		attempt.Execution = time.Since(started)
 		if result.Failed != nil {
-			return demote, result.Failed.Kind
+			return demote, result.Failed.Outcome()
 		}
 		return demote, "completed"
 	})

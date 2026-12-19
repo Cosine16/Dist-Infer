@@ -83,7 +83,7 @@ onUnmounted(monitor.stop);
           nodes.some(n => n.instance_id === chat?.instance && n.available)" @close="chat = undefined"/>
         <div class="diagnostics">
           <NodePanel v-if="active" :node="active" :snapshot="snapshot"/>
-          <Activity :stale="state.phase === 'unknown' || state.phase === 'stale'" :snapshot="snapshot" :jobs="jobs" :failed="failed"/>
+          <Activity :refresh-interval-ms="refreshIntervalMs" :stale="state.phase === 'unknown' || state.phase === 'stale'" :snapshot="snapshot" :jobs="jobs" :failed="failed"/>
         </div>
         <section class="box models">
           <strong>公开模型数 · {{ snapshot.configuration.model_count }} 个</strong>

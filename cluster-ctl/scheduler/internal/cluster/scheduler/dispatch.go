@@ -10,10 +10,23 @@ import (
 // Rejection describes a request that was not dispatched.
 type Rejection struct{ Kind, Message string }
 
+// Outcome separates caller cancellation from its compatible HTTP error
+// kind. Unknown models and invalid targets are validation failures.
+func (r *Rejection) Outcome() string {
+	switch r.Kind {
+	case "backend_unavailable":
+		return "canceled"
+	case "model_not_found":
+		return "validation_rejected"
+	default:
+		return r.Kind
+	}
+}
+
 // Dispatch selects an instance and holds its slot until execute returns.
 // The callback runs without the state lock. The callback returns a demotion decision and a public outcome code.
 // A nonempty target pins execution and rejects immediately if capacity is unavailable.
-// requestID must be unique among active requests.
+// requestID must be unique throughout the lifetime of this dispatch state.
 func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target string, execute func(config.Instance, string) (bool, string)) (time.Duration, *Rejection) {
 	d.mu.Lock()
 	if _, exists := d.queues[model]; !exists {
@@ -41,7 +54,7 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 	reserved, waited, denied := d.acquire(ctx, model, target, trace)
 	event := Event{ID: requestID, Model: model}
 	if denied != nil {
-		event.Kind = denied.Kind
+		event.Kind = denied.Outcome()
 		d.mu.Lock()
 		d.recordLocked(event)
 		d.mu.Unlock()

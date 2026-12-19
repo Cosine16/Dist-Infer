@@ -92,3 +92,34 @@ it("rejects malformed candidate data and distinguishes an evicted ID on lookup",
   expect(page.text()).toContain("记录已淘汰");
   page.unmount();
 });
+
+it("marks hung detail reads stale on the page interval, recovers and aborts on unmount", async () => {
+  vi.useFakeTimers();
+  try {
+    const signals: AbortSignal[] = [];
+    let recovered = false;
+    vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => {
+      if (url.endsWith("/status")) return Promise.resolve(jsonResponse(status));
+      signals.push(init.signal!);
+      if (recovered) return Promise.resolve(jsonResponse(detail));
+      return new Promise(() => {});
+    }));
+    const page = mount(App, { props: { refreshIntervalMs: 1000 } });
+    await flushPromises();
+    await page.findAll("button").find(b => b.text() === "推理作业")!.trigger("click");
+    await page.findAll("button").find(b => b.text() === id)!.trigger("click");
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(signals[0].aborted).toBe(true);
+    expect(page.get(".activity").text()).toContain("快照过期");
+    recovered = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(page.get(".activity").text()).toContain("已结束");
+    expect(page.get(".activity").text()).not.toContain("快照过期");
+    recovered = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    page.unmount();
+    expect(signals.at(-1)?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

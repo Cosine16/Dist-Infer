@@ -7,6 +7,7 @@ import Requests from "./Requests.vue";
 
 const props = defineProps<{
   stale: boolean;
+  refreshIntervalMs: number;
   snapshot: MonitorStatus;
   jobs: (Job & { instance: string })[];
   failed: MonitorBackendInstance[];
@@ -46,7 +47,7 @@ const rows = computed(() => tab.value === "异常处理" ? errors.value : logs.v
       <p v-if="!failed.length">所选范围内无不可用节点</p>
       <small>历史异常可能已恢复。排队失败请核对可用节点和并发占用，推理失败可按请求 ID 查找调度器日志。</small>
     </template>
-    <Requests v-if="tab === '请求追踪'" :snapshot="snapshot" :stale="stale" :initial-id="selected" />
+    <Requests v-if="tab === '请求追踪'" :snapshot="snapshot" :stale="stale" :initial-id="selected" :refresh-interval-ms="refreshIntervalMs" />
     <div v-else class="table">
       <table v-if="tab === '推理作业'">
         <thead><tr><th>开始时间</th><th>节点</th><th>公开模型</th><th>请求 ID</th><th>执行时长</th></tr></thead>

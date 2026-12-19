@@ -47,22 +47,15 @@ func (h *handler) serveChat(writer http.ResponseWriter, r *http.Request, request
 	}
 	result := service.Chat(r.Context(), requestID, request.toChatRequest())
 	*attempt = result.Attempt
-	outcome := "validation_rejected"
+	outcome := "completed"
 	switch {
 	case result.Rejected != nil:
-		if result.Rejected.Kind == "backend_unavailable" {
-			outcome = "canceled"
-		} else if result.Rejected.Kind == "model_not_found" {
+		outcome = result.Rejected.Outcome()
+		if outcome == "validation_rejected" {
 			attempt.Model = ""
-		} else {
-			outcome = result.Rejected.Kind
 		}
-	case result.Failed != nil && r.Context().Err() != nil:
-		outcome = "canceled"
 	case result.Failed != nil:
-		outcome = result.Failed.Kind
-	default:
-		outcome = "completed"
+		outcome = result.Failed.Outcome()
 	}
 	h.chat.State.FinishTrace(requestID, outcome)
 	writeChatResult(writer, result)

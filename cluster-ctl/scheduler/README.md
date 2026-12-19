@@ -180,7 +180,7 @@ if ($list.requests.Count) {
 
 - 列表按完成时间倒序保留 128 条。详情另可按 ID 读取处理中请求。最近淘汰的 256 个 ID 返回 410，其他未知 ID 返回 404。会话不符返回 409，页面提示快照过期。
 - `started` 为 UTC 接收时刻，`elapsed_us` 为自接收起的单调时钟微秒数。相邻步骤之差表示阶段耗时。排队从 `queued` 算到获得容量的 `decision` 或终态，执行从 `dispatched` 算到 `executed`。处理中显示至本次取样的时长。一次请求最多 8 步，末步 `finished` 的结果见 `outcome`。
-- `decision` 按轮询起点排列候选。分配前记录健康可用性、跨模型占用和容量。选中首个符合条件的实例，其后标记未检查。每次最多 32 项，超限保留前 31 项及选中项（已在前列则保留第 32 项）。标签超过 256 字节只展示前缀。以上截断会设置 `truncated`。排队期间未获容量的重复检查仅累计到 `unsuccessful_rechecks`。
+- `decision` 按轮询起点排列候选。分配前记录健康可用性、跨模型占用和容量。选中首个符合条件的实例，其后标记未检查。每次最多 32 项，超限保留前 31 项及选中或指定的实例（已在前列则保留第 32 项）。标签超过 256 字节只展示前缀。以上截断会设置 `truncated`。排队期间未获容量的重复检查仅累计到 `unsuccessful_rechecks`。已有前序请求且定向请求不能插队或队列已满时，末步标注 `fifo`，不虚构候选检查。调用方取消会记录为 `canceled`，HTTP 错误响应保持兼容。
 - 用 `go test ./internal/cluster/transport -run TestTrace -count=1` 在可控后端复现。A 持有唯一槽位，先让 B 完成一次使游标回到 A，再发短请求。释放 A 后查询短请求，仍能看到 A 已满、B 选中。另一个场景占满全部容量，检查等待、取消、队满和恢复派发。测试使用本地 HTTP 替身。
 
 The page shows scheduler process/readiness state separately from each backend instance's availability. It refreshes at the configured interval, offers a manual refresh, and aborts a status request after one interval so a hung request cannot block later refreshes. It uses its own last-successful reception time rather than the board clock: after three intervals without a successful snapshot it displays `状态过期`, and a failed or timed-out request displays `监视中断 / 未知`. In both cases the last successful snapshot remains explicitly labelled instead of being presented as current.

@@ -43,20 +43,23 @@ type Step struct {
 // omitted candidates or shortened labels. Treat snapshots as read-only.
 type Trace struct {
 	TraceSummary
-	Retries   int    `json:"unsuccessful_rechecks"`
-	Truncated bool   `json:"truncated"`
-	Steps     []Step `json:"steps"`
-	start     time.Time
+	Retries       int    `json:"unsuccessful_rechecks"`
+	Truncated     bool   `json:"truncated"`
+	Steps         []Step `json:"steps"`
+	start         time.Time
+	blockedByFIFO bool
 }
 
-func (t *Trace) step(stage string) {
+func (t *Trace) step(stage string) *Step {
 	if t == nil {
-		return
+		return nil
 	}
 	t.Steps = append(t.Steps, Step{Stage: stage, ElapsedUS: time.Since(t.start).Microseconds()})
+	return &t.Steps[len(t.Steps)-1]
 }
 
-// BeginTrace runs before parsing. Only configured labels may be attached later.
+// BeginTrace runs before parsing. The ID must be unique for the lifetime of
+// this dispatch state. Only configured labels may be attached later.
 func (d *DispatchState) BeginTrace(id string, start time.Time) {
 	t := &Trace{TraceSummary: TraceSummary{ID: id, Started: start.UTC(), Outcome: "processing"}, start: start, Steps: []Step{{Stage: "received"}}}
 	t.step("validation")
@@ -74,9 +77,12 @@ func (d *DispatchState) FinishTrace(id, outcome string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	t := d.traces[id]
-	t.step("finished")
+	terminal := t.step("finished")
+	if t.blockedByFIFO && (outcome == "instance_busy" || outcome == "queue_full") {
+		terminal.Reason = "fifo"
+	}
 	t.Outcome = outcome
-	t.ElapsedUS = t.Steps[len(t.Steps)-1].ElapsedUS
+	t.ElapsedUS = terminal.ElapsedUS
 	if len(d.history) == 128 {
 		oldest := d.history[0]
 		delete(d.traces, oldest)
@@ -121,13 +127,13 @@ func (d *DispatchState) LookupTrace(id string) (Trace, string) {
 }
 
 // Hold d.mu throughout sampling. Capture occupancy before incrementing the
-// winner's counter. Published candidate slices are never mutated.
-func (d *DispatchState) decisionLocked(t *Trace, q *modelQueueState, target string, selected int, reason string) {
+// winner's counter. Preserve the winner or pinned target at offset focus,
+// even on rejection. Published candidate slices are never mutated.
+func (d *DispatchState) decisionLocked(t *Trace, q *modelQueueState, target string, focus int, reason string) {
 	if t == nil {
 		return
 	}
-	t.step("decision")
-	s := &t.Steps[len(t.Steps)-1]
+	s := t.step("decision")
 	s.Reason = reason
 	count := len(q.mappings)
 	if count == 0 {
@@ -136,10 +142,11 @@ func (d *DispatchState) decisionLocked(t *Trace, q *modelQueueState, target stri
 	s.Cursor = t.label(q.mappings[q.cursor%count].InstanceID)
 	const limit = 32
 	s.Candidates = make([]Candidate, 0, min(limit, count))
+	selected := false
 	for offset := 0; offset < count; offset++ {
 		if offset == limit-1 && count > limit {
 			t.Truncated = true
-			offset = max(offset, selected)
+			offset = max(offset, focus)
 		}
 		id := q.mappings[(q.cursor+offset)%count].InstanceID
 		i := d.byID[id]
@@ -150,16 +157,17 @@ func (d *DispatchState) decisionLocked(t *Trace, q *modelQueueState, target stri
 			c.Capacity = i.capacity
 		}
 		switch {
-		case selected >= 0 && offset > selected:
+		case selected:
 			c.Reason = "unchecked"
 		case target != "" && id != target:
 			c.Reason = "not_target"
-		case offset == selected:
-			c.Reason = "selected"
 		case !c.Available:
 			c.Reason = "unavailable"
-		default:
+		case c.InFlight >= c.Capacity:
 			c.Reason = "full"
+		default:
+			c.Reason = "selected"
+			selected = true
 		}
 		s.Candidates = append(s.Candidates, c)
 		if len(s.Candidates) == limit {

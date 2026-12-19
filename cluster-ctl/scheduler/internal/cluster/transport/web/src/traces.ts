@@ -54,6 +54,7 @@ function validStep(s: unknown): s is Step {
           typeof c.reason === "string" && ["unchecked", "full", "unavailable", "selected", "not_target"].includes(c.reason))));
   }
   if (s.cursor !== undefined || s.candidates !== undefined) return false;
+  if (s.stage === "finished" && s.reason === "fifo") return true;
   if (s.stage === "queued") return s.reason === "fifo" || s.reason === "no_capacity";
   return s.reason === undefined && typeof s.stage === "string" &&
     ["received", "validation", "dispatched", "executed", "finished"].includes(s.stage);
