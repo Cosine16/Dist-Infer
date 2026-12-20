@@ -57,11 +57,11 @@ func (e *Executor) Execute(parent context.Context, requestID, publicModel string
 
 	payload, err := json.Marshal(request)
 	if err != nil {
-		return ChatCompletion{}, &Failure{http.StatusInternalServerError, "internal_error", "could not encode the backend request"}, false
+		return ChatCompletion{}, &Failure{Status: http.StatusInternalServerError, Kind: "internal_error", Message: "could not encode the backend request"}, false
 	}
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, instance.URL, bytes.NewReader(payload))
 	if err != nil {
-		return ChatCompletion{}, &Failure{http.StatusInternalServerError, "internal_error", "could not create the backend request"}, false
+		return ChatCompletion{}, &Failure{Status: http.StatusInternalServerError, Kind: "internal_error", Message: "could not create the backend request"}, false
 	}
 	// net/http populates GetBody for a bytes.Reader, and the HTTP/2 transport
 	// would use it to replay this POST after a GOAWAY or REFUSED_STREAM.
@@ -84,9 +84,9 @@ func (e *Executor) Execute(parent context.Context, requestID, publicModel string
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		if response.StatusCode >= 400 && response.StatusCode <= 599 {
-			return ChatCompletion{}, &Failure{response.StatusCode, "backend_error", fmt.Sprintf("inference backend returned HTTP %d", response.StatusCode)}, false
+			return ChatCompletion{}, &Failure{Status: response.StatusCode, Kind: "backend_error", Message: fmt.Sprintf("inference backend returned HTTP %d", response.StatusCode)}, false
 		}
-		return ChatCompletion{}, &Failure{http.StatusBadGateway, "backend_error", "inference backend returned an unsupported redirect or status"}, false
+		return ChatCompletion{}, &Failure{Status: http.StatusBadGateway, Kind: "backend_error", Message: "inference backend returned an unsupported redirect or status"}, false
 	}
 
 	// The extra byte distinguishes a response at the exact limit from overflow.
@@ -96,13 +96,13 @@ func (e *Executor) Execute(parent context.Context, requestID, publicModel string
 		return ChatCompletion{}, failed, demote
 	}
 	if int64(len(data)) > maxBackendResponseBytes {
-		return ChatCompletion{}, &Failure{http.StatusBadGateway, "backend_error", "inference backend response exceeds the size limit"}, false
+		return ChatCompletion{}, &Failure{Status: http.StatusBadGateway, Kind: "backend_error", Message: "inference backend response exceeds the size limit"}, false
 	}
 	completion, err := decodeChatCompletion(data, publicModel, requestID)
 	if err == nil {
 		return completion, nil, false
 	}
-	return ChatCompletion{}, &Failure{http.StatusBadGateway, "backend_error", "inference backend returned an invalid chat completion"}, false
+	return ChatCompletion{}, &Failure{Status: http.StatusBadGateway, Kind: "backend_error", Message: "inference backend returned an invalid chat completion"}, false
 }
 
 // classifyTransportError maps a failed round trip to the established public
@@ -122,11 +122,13 @@ func (e *Executor) classifyTransportError(ctx context.Context, err error) (*Fail
 		// the established 504 and demote like any failed exchange.
 		return backendTimeout(), true
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return backendTimeout(), false
+		failure := backendTimeout()
+		failure.Canceled = true
+		return failure, false
 	case cause != nil:
-		return &Failure{http.StatusBadGateway, "backend_unavailable", "could not connect to the inference backend"}, false
+		return &Failure{Canceled: true, Status: http.StatusBadGateway, Kind: "backend_unavailable", Message: "could not connect to the inference backend"}, false
 	default:
-		return &Failure{http.StatusBadGateway, "backend_unavailable", "could not connect to the inference backend"}, true
+		return &Failure{Status: http.StatusBadGateway, Kind: "backend_unavailable", Message: "could not connect to the inference backend"}, true
 	}
 }
 
@@ -140,16 +142,18 @@ func (e *Executor) classifyReadError(ctx context.Context) (*Failure, bool) {
 	case errors.Is(cause, errExecutionTimeout):
 		return backendTimeout(), true
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return backendTimeout(), false
+		failure := backendTimeout()
+		failure.Canceled = true
+		return failure, false
 	case cause != nil:
-		return &Failure{http.StatusBadGateway, "backend_error", "could not read the inference backend response"}, false
+		return &Failure{Canceled: true, Status: http.StatusBadGateway, Kind: "backend_error", Message: "could not read the inference backend response"}, false
 	default:
-		return &Failure{http.StatusBadGateway, "backend_error", "could not read the inference backend response"}, true
+		return &Failure{Status: http.StatusBadGateway, Kind: "backend_error", Message: "could not read the inference backend response"}, true
 	}
 }
 
 func backendTimeout() *Failure {
-	return &Failure{http.StatusGatewayTimeout, "backend_timeout", "inference backend execution exceeded the configured timeout"}
+	return &Failure{Status: http.StatusGatewayTimeout, Kind: "backend_timeout", Message: "inference backend execution exceeded the configured timeout"}
 }
 
 // ChatMessage is a role and text sent to or returned by an inference instance.
@@ -195,9 +199,21 @@ type usage struct {
 
 // Failure describes a safe HTTP status, error type, and message for an exchange failure.
 type Failure struct {
-	Status  int
-	Kind    string
-	Message string
+	// Canceled records caller cancellation at the point of failure classification.
+	// A later disconnect must not overwrite a completed backend failure.
+	Canceled bool
+	Status   int
+	Kind     string
+	Message  string
+}
+
+// Outcome preserves the HTTP error kind while distinguishing caller cancellation
+// in scheduler events and traces.
+func (f *Failure) Outcome() string {
+	if f.Canceled {
+		return "canceled"
+	}
+	return f.Kind
 }
 
 func decodeChatCompletion(data []byte, model, requestID string) (ChatCompletion, error) {

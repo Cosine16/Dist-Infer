@@ -30,8 +30,8 @@ type handler struct {
 // NewDispatchState with the same configuration as the registry; probing
 // starts only when the caller runs the registry, never as a side effect of this
 // constructor. Every request answers to its own incoming request context; the
-// process binds the application context through http.Server.BaseContext, so no
-// per-request bookkeeping is needed here.
+// process binds the application context through http.Server.BaseContext.
+// Use one handler per state so request IDs stay unique within its session.
 func NewHandler(cfg config.Config, state *scheduler.DispatchState, registry *discovery.Registry, executor inference.Backend, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -51,11 +51,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	requestID := fmt.Sprintf("req-%016x", h.nextID.Add(1))
 	writer := &statusWriter{ResponseWriter: w}
 	writer.Header().Set("X-Request-ID", requestID)
+	writer.Header().Set("X-Monitor-Session", h.monitor.session)
 
 	var attempt inference.Attempt
 	defer func() {
 		attributes := []any{
 			"request_id", requestID,
+			"session", h.monitor.session,
 			"model", attempt.Model,
 			"dispatched", attempt.Dispatched,
 			"status", writer.statusCode(),
@@ -71,6 +73,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logger.Info("request completed", attributes...)
 	}()
 
+	if r.URL.Path == requestsPath || strings.HasPrefix(r.URL.Path, requestsPath+"/") {
+		h.monitor.serveRequests(writer, r)
+		return
+	}
 	if r.URL.Path == "/api/v1/monitor/status" {
 		h.monitor.serveStatus(writer, r)
 		return
@@ -101,6 +107,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(writer, http.StatusNotFound, "not_found", "endpoint not found")
 		return
 	}
+	h.chat.State.BeginTrace(requestID, started)
 	h.serveChat(writer, r, requestID, &attempt)
 }
 

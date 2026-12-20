@@ -27,6 +27,9 @@ type DispatchState struct {
 	queues    map[string]*modelQueueState
 	draining  bool
 	events    []Event
+	traces    map[string]*Trace
+	history   []string
+	evicted   []string
 }
 
 // instanceState is the runtime record of one configured instance. Capacity is
@@ -69,6 +72,7 @@ type modelQueueState struct {
 // exactly one winner and a canceled assigned-but-not-started request is
 // impossible. Queue slices hold only unresolved entries.
 type queueEntry struct {
+	trace    *Trace
 	ctx      context.Context
 	deadline time.Time
 	done     chan struct{}
@@ -135,7 +139,7 @@ func NewDispatchState(cfg config.Config) *DispatchState {
 // queue_timeout when the wait expires, 502 backend_unavailable when the
 // caller cancels while waiting, and 503 scheduler_shutting_down once shutdown
 // has begun.
-func (d *DispatchState) acquire(ctx context.Context, modelID, target string) (*lease, time.Duration, *Rejection) {
+func (d *DispatchState) acquire(ctx context.Context, modelID, target string, trace *Trace) (*lease, time.Duration, *Rejection) {
 	if ctx.Err() != nil {
 		return nil, 0, canceledWait()
 	}
@@ -164,10 +168,13 @@ func (d *DispatchState) acquire(ctx context.Context, modelID, target string) (*l
 	// A request may take capacity immediately only when no earlier request is
 	// still waiting; otherwise it queues behind them even if a slot is free.
 	if len(queue.entries) == 0 {
-		if reserved := d.reserveLocked(queue, target); reserved != nil {
+		if reserved := d.reserveLocked(queue, target, trace, false); reserved != nil {
 			d.mu.Unlock()
 			return reserved, 0, nil
 		}
+	}
+	if trace != nil && len(queue.entries) > 0 {
+		trace.blockedByFIFO = true
 	}
 	// A pinned request must never block the shared FIFO behind a busy device.
 	if target != "" {
@@ -178,7 +185,15 @@ func (d *DispatchState) acquire(ctx context.Context, modelID, target string) (*l
 		d.mu.Unlock()
 		return nil, 0, queueFull()
 	}
+	if trace != nil {
+		reason := "no_capacity"
+		if trace.blockedByFIFO {
+			reason = "fifo"
+		}
+		trace.step("queued").Reason = reason
+	}
 	entry := &queueEntry{
+		trace:    trace,
 		ctx:      ctx,
 		deadline: enqueued.Add(queue.timeout),
 		done:     make(chan struct{}),
@@ -268,13 +283,23 @@ func (d *DispatchState) completeRemovedLocked(queue *modelQueueState, index int,
 // reserveLocked picks the next healthy instance with free capacity in
 // round-robin order over the model's configured mappings and reserves one
 // slot on it. It returns nil when no mapped instance can take work now.
-func (d *DispatchState) reserveLocked(queue *modelQueueState, target string) *lease {
+func (d *DispatchState) reserveLocked(queue *modelQueueState, target string, trace *Trace, queued bool) *lease {
+	reason := "automatic"
+	if target != "" {
+		reason = "pinned"
+	} else if queued {
+		reason = "capacity_available"
+	}
 	count := len(queue.mappings)
+	pinnedOffset := -1
 	for offset := 0; offset < count; offset++ {
 		index := (queue.cursor + offset) % count
 		mapping := queue.mappings[index]
-		if target != "" && mapping.InstanceID != target {
-			continue
+		if target != "" {
+			if mapping.InstanceID != target {
+				continue
+			}
+			pinnedOffset = offset
 		}
 		instance := d.byID[mapping.InstanceID]
 		if instance == nil || !instance.available || instance.inFlight >= instance.capacity {
@@ -284,9 +309,16 @@ func (d *DispatchState) reserveLocked(queue *modelQueueState, target string) *le
 		if mapping.BackendModel == "" {
 			mapping.BackendModel = instance.discovered
 		}
+		d.decisionLocked(trace, queue, target, offset, reason)
 		instance.inFlight++
 		queue.cursor = (index + 1) % count
 		return &lease{instance: instance, backend: mapping.BackendModel}
+	}
+	if !queued {
+		d.decisionLocked(trace, queue, target, pinnedOffset, reason)
+	} else if trace != nil {
+		// Repeated probes and unrelated releases can wake the same head indefinitely.
+		trace.Retries++
 	}
 	return nil
 }
@@ -347,7 +379,7 @@ func (d *DispatchState) dispatchNextLocked(queue *modelQueueState) bool {
 			d.completeRemovedLocked(queue, index, dispatchTimedOut)
 			continue
 		}
-		reserved := d.reserveLocked(queue, "")
+		reserved := d.reserveLocked(queue, "", entry.trace, true)
 		if reserved == nil {
 			return false
 		}

@@ -1,11 +1,14 @@
 package transport
 
 import (
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"html/template"
 	"io/fs"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
@@ -31,6 +34,7 @@ func monitorSubFS(dir string) fs.FS {
 }
 
 type monitorHandler struct {
+	session         string
 	registry        *discovery.Registry
 	probeInterval   time.Duration
 	instanceID      string
@@ -47,6 +51,7 @@ type monitorHandler struct {
 // only after a restart.
 type monitorStatus struct {
 	scheduler.Observation
+	Session string `json:"session"`
 	discovery.Snapshot
 	ProbeIntervalMS int64  `json:"probe_interval_ms"`
 	InstanceID      string `json:"instance_id"`
@@ -64,7 +69,12 @@ type monitorConfiguration struct {
 }
 
 func newMonitorHandler(cfg config.Config, state *scheduler.DispatchState, registry *discovery.Registry) monitorHandler {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		panic(err)
+	}
 	return monitorHandler{
+		session:         hex.EncodeToString(nonce[:]),
 		registry:        registry,
 		probeInterval:   cfg.HealthCheckInterval.Duration,
 		instanceID:      cfg.Monitor.InstanceID,
@@ -128,6 +138,7 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 		snap.Devices = append(snap.Devices, d)
 	}
 	writeJSON(w, http.StatusOK, monitorStatus{
+		Session:         h.session,
 		Snapshot:        snap,
 		Observation:     view,
 		ProbeIntervalMS: h.probeInterval.Milliseconds(),
@@ -140,4 +151,36 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 			ModelIDs:   ids,
 		},
 	})
+}
+
+const requestsPath = "/api/v1/monitor/requests"
+
+func (h monitorHandler) serveRequests(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !allowMonitorRead(w, r) {
+		return
+	}
+	if session := r.Header.Get("X-Monitor-Session"); session != "" && session != h.session {
+		writeError(w, 409, "stale_session", "scheduler session changed")
+		return
+	}
+	if r.URL.Path == requestsPath {
+		writeJSON(w, 200, struct {
+			Session  string                   `json:"session"`
+			Requests []scheduler.TraceSummary `json:"requests"`
+		}{h.session, h.state.RecentRequests()})
+		return
+	}
+	trace, reason := h.state.LookupTrace(strings.TrimPrefix(r.URL.Path, requestsPath+"/"))
+	switch reason {
+	case "evicted":
+		writeError(w, 410, reason, "request trace evicted")
+	case "not_found":
+		writeError(w, 404, reason, "unknown request")
+	default:
+		writeJSON(w, 200, struct {
+			Session string `json:"session"`
+			scheduler.Trace
+		}{h.session, trace})
+	}
 }

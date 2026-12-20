@@ -23,7 +23,7 @@ export interface MonitorController {
   stop: () => void;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -31,11 +31,11 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-function timestamp(value: unknown) {
+export function timestamp(value: unknown) {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
-function count(value: unknown) {
+export function count(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
@@ -60,6 +60,7 @@ function validDevice(d: unknown) {
 
 function parseMonitorStatus(value: unknown): MonitorStatus {
   if (!isRecord(value) ||
+      (value.session !== undefined && (typeof value.session !== "string" || !/^[a-f0-9]{32}$/.test(value.session))) ||
       typeof value.instance_id !== "string" ||
       typeof value.alive !== "boolean" ||
       typeof value.ready !== "boolean" ||
