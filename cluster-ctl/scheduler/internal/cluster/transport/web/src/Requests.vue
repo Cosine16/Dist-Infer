@@ -13,6 +13,9 @@ const detail = ref<Detail>();
 const warning = ref("");
 const refresh = ref(0);
 const labels = new Map([
+  ["debug_hit", "命中调试规则"], ["debug_released", "人工放行"], ["debug_timeout", "人工等待超时"],
+  ["debug_canceled", "调试取消"], ["debug_disconnected", "客户端断开"], ["debug_shutdown", "调度器排空"],
+  ["debug_queue_full", "调试等待队列已满"],
   ...events, ["received", "接收"], ["validation", "校验"], ["decision", "选择实例"],
   ["queued", "排队"], ["dispatched", "派发执行"], ["executed", "执行结束"], ["finished", "已结束"],
   ["processing", "处理中"], ["validation_rejected", "校验拒绝"], ["backend_unavailable", "后端连接失败"],
@@ -102,6 +105,7 @@ watch([() => props.snapshot, refresh], async (_, __, cleanup) => {
           <strong>{{ labels.get(s.stage) }} <span v-if="s.reason">· {{ s.stage === "finished" && s.reason === "fifo" ? "已有前序请求，不可插队" : labels.get(s.reason) }}</span></strong>
           <small>+{{ ms(s.elapsed_us) }}</small>
         </div>
+        <small v-if="s.stage === 'debug_hit' && detail.outcome !== 'debug_queue_full'">人工等待 {{ ms(detail.debug_wait_us ?? 0) }}</small>
         <small v-if="s.stage === 'queued' || s.stage === 'dispatched'">
           {{ s.stage === 'queued' ? '排队' : '执行' }}耗时 {{ ms((detail.steps[i+1]?.elapsed_us ?? detail.elapsed_us) - s.elapsed_us) }}
         </small>

@@ -123,3 +123,29 @@ it("marks hung detail reads stale on the page interval, recovers and aborts on u
     vi.useRealTimers();
   }
 });
+
+it("separates debug wait from queue and execution in a ten-step trace", async () => {
+  const timeline = [
+    ...steps.slice(0, 2),
+    { stage: "debug_hit", elapsed_us: 20 },
+    { stage: "debug_released", elapsed_us: 5020 },
+    { ...steps[2], elapsed_us: 5030, candidates: steps[2].candidates?.slice(0, 1) },
+    { stage: "queued", reason: "no_capacity", elapsed_us: 5040 },
+    { ...steps[2], reason: "capacity_available", elapsed_us: 8040 },
+    { stage: "dispatched", elapsed_us: 8100 },
+    { stage: "executed", elapsed_us: 15100 },
+    { stage: "finished", elapsed_us: 15200 },
+  ];
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(jsonResponse(status))
+    .mockResolvedValueOnce(jsonResponse({ ...detail, steps: timeline, elapsed_us: 15200, debug_wait_us: 5000 })));
+  const page = mount(App);
+  await flushPromises();
+  await page.findAll("button").find(b => b.text() === "推理作业")!.trigger("click");
+  await page.findAll("button").find(b => b.text() === id)!.trigger("click");
+  await flushPromises();
+  for (const label of ["人工等待 5 毫秒", "排队耗时 3 毫秒", "执行耗时 7 毫秒", "人工放行"]) {
+    expect(page.text()).toContain(label);
+  }
+  page.unmount();
+});

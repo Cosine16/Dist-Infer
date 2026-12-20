@@ -113,7 +113,7 @@ The legacy single-backend form stays accepted and normalizes to one static insta
 
 The example binds only to loopback and configures one backend. Add one `backends[]` entry with its own `url` for every additional running endpoint and reference each entry's `id` from the models that should use it. For example, a second llama.cpp on port 8082 becomes `{"id": "local-llm-b", "url": "http://127.0.0.1:8082/v1/chat/completions"}` in `backends[]`, and a model that should use it gains a mapping `{"instance_id": "local-llm-b", "backend_model": "..."}` in its `models[].backends` list. A field-network address such as `192.168.50.2:8080` must be configured explicitly. This slice has no authentication, TLS, or source allowlist; do not expose it to untrusted networks. Configuring an address does not change firewall or network settings.
 
-The HTTP server also uses 5-second read-header, 15-second request-read, and 60-second idle timeouts. Its write deadline is the longest configured `queue_timeout` plus the execution timeout plus 15 seconds of slack; validation rejects configurations whose values would overflow that sum. Successful backend responses are limited to 4 MiB.
+The HTTP server also uses 5-second read-header, 15-second request-read, and 60-second idle timeouts. By default its write deadline is the longest configured `queue_timeout` plus the execution timeout plus 15 seconds of slack; validation rejects configurations whose values would overflow that sum. Successful backend responses are limited to 4 MiB.
 
 ## Inference instances and health
 
@@ -179,9 +179,26 @@ if ($list.requests.Count) {
 ```
 
 - 列表按完成时间倒序保留 128 条。详情另可按 ID 读取处理中请求。最近淘汰的 256 个 ID 返回 410，其他未知 ID 返回 404。会话不符返回 409，页面提示快照过期。
-- `started` 为 UTC 接收时刻，`elapsed_us` 为自接收起的单调时钟微秒数。相邻步骤之差表示阶段耗时。排队从 `queued` 算到获得容量的 `decision` 或终态，执行从 `dispatched` 算到 `executed`。处理中显示至本次取样的时长。一次请求最多 8 步，末步 `finished` 的结果见 `outcome`。
+- `started` 为 UTC 接收时刻，`elapsed_us` 为自接收起的单调时钟微秒数。相邻步骤之差表示阶段耗时。排队从 `queued` 算到获得容量的 `decision` 或终态，执行从 `dispatched` 算到 `executed`。处理中显示至本次取样的时长。通常最多 8 步，调试拦截后最多 10 步，末步 `finished` 的结果见 `outcome`。
 - `decision` 按轮询起点排列候选。分配前记录健康可用性、跨模型占用和容量。选中首个符合条件的实例，其后标记未检查。每次最多 32 项，超限保留前 31 项及选中或指定的实例（已在前列则保留第 32 项）。标签超过 256 字节只展示前缀。以上截断会设置 `truncated`。排队期间未获容量的重复检查仅累计到 `unsuccessful_rechecks`。已有前序请求且定向请求不能插队或队列已满时，末步标注 `fifo`，不虚构候选检查。调用方取消会记录为 `canceled`，HTTP 错误响应保持兼容。
 - 用 `go test ./internal/cluster/transport -run TestTrace -count=1` 在可控后端复现。A 持有唯一槽位，先让 B 完成一次使游标回到 A，再发短请求。释放 A 后查询短请求，仍能看到 A 已满、B 选中。另一个场景占满全部容量，检查等待、取消、队满和恢复派发。测试使用本地 HTTP 替身。
+
+### 调度调试与人工放行
+
+默认关闭。复制 [config.example.json](config.example.json) 并将 `debug.enabled` 设为 `true`。容量 `debug.capacity` 默认 4，允许 1–64。单次人工等待 `debug.timeout` 默认 30s，允许 1ms–5m。启动前通过环境提供 `CLUSTER_ADMIN_TOKEN`，至少 24 字节且不能与入群令牌相同。缺少有效管理员凭据时调试接口返回 404。不要将令牌写入配置文件或展示在演示屏幕上。
+
+从本机回环访问面板，远程访问使用 HTTPS 或受控的本机转发。调试接口不接受明文远端直连，即使设置了 `CLUSTER_ALLOW_HTTP`。若反向代理从本机连接，需在入口限制访问并终止 TLS。打开“调度调试”，输入管理员令牌并连接。凭据仅保留在该面板内存中。审计日志中的主体为共享管理员身份 `admin` 或未认证的 `anonymous`，无法识别具体个人。操作记录包含时间、操作 ID、目标请求 ID、动作、进程和结果，不记录命令正文。
+
+1. 开启调试，选择公开模型并点击“拦截下一条”。另开客户端向相同模型发送两个请求。首个完成校验并命中的请求暂停，另一个继续调度。健康探测和只读监视照常进行。定向请求也参与匹配，放行后保留原目标。
+2. 在面板检查命中时间线、倒计时、调试等待数、正常排队数和执行数。放行后沿用原请求 ID，按此时的健康、容量和 FIFO 规则正常调度，最多派发一次。按 ID 在“请求追踪”查看人工等待、正常排队和执行耗时。暂停期间只有管理接口提供命中详情。
+3. 再次设置规则后点击“取消请求”。原客户端收到 409 `debug_canceled`，后端未收到该请求。人工超时返回 504 `debug_timeout`，队满时消费规则并立即返回 429 `debug_queue_full`。任何一种都不降低后端健康状态。
+4. “撤销规则”仅影响尚未命中的规则。“关闭调试”撤销规则并取消全部人工等待。“关闭面板”只停止浏览和轮询，规则仍有效，等待期限继续。客户端断连立即移除等待。排空时停止命中并以 503 `scheduler_shutting_down` 唤醒等待。重启清空会话、规则和历史，未完成的连接不会重放。
+
+`GET /api/v1/debug` 和 `POST /api/v1/debug` 都需要管理员 Bearer 令牌。命令带上最近一次读取的 `session` 和 `revision`。例如在已开启的会话中发送 `{"session":"<当前进程>","revision":2,"action":"arm","model":"qwen3.5-0.8b-q8"}`。命中后重新读取状态，用新的版本号及 `waiting[].id` 发送 `release` 或 `cancel`。冲突返回 409，刷新确认后再操作。命令传输失败时请先查状态，面板不自动重发。只读监视接口不接受控制命令。详见 [OpenAPI](../../docs/api/cluster.openapi.yaml)。
+
+启用配置时，HTTP 写期限为人工等待上限 + max(最长静态排队期限, 动态模型默认 15s) + 执行超时 + 15s。示例配置为 180s。原始推理 HTTP 连接一直保持，客户端和反向代理也要允许足够长的等待。客户端超时可能先于人工操作。日志的 `debug_ms`、`queue_ms`、`execution_ms` 分别计时，详情以 `debug_wait_us` 表示人工等待微秒数。
+
+在 scheduler 目录运行 `go test ./internal/cluster/transport -run TestDebug -count=1 -v` 可使用可控 HTTP 后端复现，不需要真实模型。
 
 The page shows scheduler process/readiness state separately from each backend instance's availability. It refreshes at the configured interval, offers a manual refresh, and aborts a status request after one interval so a hung request cannot block later refreshes. It uses its own last-successful reception time rather than the board clock: after three intervals without a successful snapshot it displays `状态过期`, and a failed or timed-out request displays `监视中断 / 未知`. In both cases the last successful snapshot remains explicitly labelled instead of being presented as current.
 

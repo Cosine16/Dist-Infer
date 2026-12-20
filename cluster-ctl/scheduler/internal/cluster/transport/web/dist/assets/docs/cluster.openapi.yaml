@@ -6,6 +6,43 @@ info:
 servers: [{url: /api/v1}]
 security: [{bearer: []}]
 paths:
+  /debug:
+    get:
+      summary: 查看管理员调试会话与等待请求
+      description: 仅限回环或 TLS，禁止查询参数。调试未配置时返回 404。
+      responses:
+        '200':
+          description: 当前会话快照
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DebugView'}
+        default: {description: 未授权、传输受限或未配置}
+    post:
+      summary: 控制调试会话、一次性规则或单个等待请求
+      description: 需要最新进程和版本。关闭调试会取消全部人工等待，撤销规则不影响已命中的请求。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [session, revision, action]
+              properties:
+                session: {type: string}
+                revision: {type: integer, minimum: 1}
+                action: {type: string, enum: [enable, disable, arm, disarm, release, cancel]}
+                model: {type: string, description: 仅 arm 必填，使用公开模型}
+                id: {type: string, description: 仅 release 和 cancel 必填，使用等待请求编号}
+            example: {session: '0123456789abcdef0123456789abcdef', revision: 4, action: release, id: req-0000000000000001}
+      responses:
+        '200':
+          description: 操作后的会话快照
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DebugView'}
+        '409': {description: 状态冲突、进程变化、模型未知或目标已结束，请刷新后核对}
+        default: {description: 参数错误、未授权、传输受限或未配置}
   /monitor/requests:
     get:
       summary: 最近完成的推理请求，按完成时间倒序
@@ -43,14 +80,15 @@ paths:
                 allOf:
                   - {$ref: '#/components/schemas/TraceSummary'}
                   - type: object
-                    required: [session, steps, truncated, unsuccessful_rechecks]
+                    required: [session, steps, truncated, unsuccessful_rechecks, debug_wait_us]
                     properties:
                       session: {type: string}
+                      debug_wait_us: {type: integer, minimum: 0}
                       truncated: {type: boolean, description: 已省略候选或缩短公开标签}
                       unsuccessful_rechecks: {type: integer, minimum: 0}
                       steps:
                         type: array
-                        maxItems: 8
+                        maxItems: 10
                         items: {$ref: '#/components/schemas/TraceStep'}
         '404': {description: 未知请求或已超出淘汰索引}
         '409': {description: 调度器已重启，快照过期}
@@ -765,6 +803,30 @@ components:
       description: 原响应或监视快照中的进程标识，省略时查询当前进程
       schema: {type: string, pattern: '^[0-9a-f]{32}$'}
   schemas:
+    DebugView:
+      type: object
+      required: [session, revision, enabled, capacity, timeout_ms, rule, waiting]
+      properties:
+        session: {type: string}
+        revision: {type: integer, minimum: 1}
+        enabled: {type: boolean}
+        capacity: {type: integer, minimum: 1, maximum: 64}
+        timeout_ms: {type: integer, minimum: 1, maximum: 300000}
+        rule: {type: string, description: 下一条要命中的公开模型，空字符串表示未设置}
+        waiting:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            required: [id, model, wait_ms, remaining_ms, steps]
+            properties:
+              id: {type: string}
+              model: {type: string}
+              wait_ms: {type: integer, minimum: 0}
+              remaining_ms: {type: integer, minimum: 0}
+              steps:
+                type: array
+                items: {$ref: '#/components/schemas/TraceStep'}
     TraceSummary:
       type: object
       required: [id, model, started, elapsed_us, outcome]
@@ -775,12 +837,12 @@ components:
         elapsed_us: {type: integer, minimum: 0}
         outcome:
           type: string
-          enum: [processing, completed, validation_rejected, queue_full, queue_timeout, instance_busy, scheduler_shutting_down, canceled, backend_error, backend_timeout, backend_unavailable, internal_error]
+          enum: [processing, completed, validation_rejected, queue_full, queue_timeout, instance_busy, scheduler_shutting_down, canceled, backend_error, backend_timeout, backend_unavailable, internal_error, debug_canceled, debug_timeout, debug_queue_full]
     TraceStep:
       type: object
       required: [stage, elapsed_us]
       properties:
-        stage: {type: string, enum: [received, validation, decision, queued, dispatched, executed, finished]}
+        stage: {type: string, enum: [received, validation, decision, queued, dispatched, executed, finished, debug_hit, debug_released, debug_canceled, debug_timeout, debug_disconnected, debug_shutdown]}
         elapsed_us: {type: integer, minimum: 0}
         reason: {type: string, enum: [automatic, pinned, capacity_available, fifo, no_capacity]}
         cursor: {type: string, description: 轮询起点实例}
