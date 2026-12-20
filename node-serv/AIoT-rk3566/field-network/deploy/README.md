@@ -11,8 +11,8 @@
 | 配置回归 | `.\gradlew.bat :field-network:config:connectedDebugAndroidTest` | 在已连接的测试设备或模拟器上运行；只编译可改用 assembleDebugAndroidTest |
 | 主机测试 | `.\gradlew.bat -PhostOnly=true localTest` | 仅加载 Native，使用已启动的 Podman 运行 Linux 测试，无需 Android SDK |
 | 交叉编译 | `.\gradlew.bat localTest -PlocalBackend=ndk` | Native 模块 build/local-ndk/native 下的 ARM64 daemon 和应用调试 APK，不执行板端程序 |
-| 评估包 | `.\gradlew.bat devicePackage "-PreleaseVersion=1.0.0" -Pevaluation=true` | 临时签名，不用于升级 |
-| 正式包 | `.\gradlew.bat --no-daemon --console=plain devicePackage "-PreleaseVersion=1.0.0" "-Pkeystore=$keystore"` | 从终端读取签名密码，不能同时选择评估模式 |
+| 评估包 | `.\gradlew.bat devicePackage "-PreleaseVersion=v1.0.0-rc.1" -Pevaluation=true` | 临时签名，不用于升级 |
+| 正式包 | `.\gradlew.bat --no-daemon --console=plain devicePackage "-PreleaseVersion=v1.0.0" "-Pkeystore=$keystore"` | 从终端读取签名密码，不能同时选择评估模式 |
 
 发包使用 AGP 未签名 Release APK，由原签名流程验证并在仓库 dist 下生成部署和符号 ZIP。可传 `"-PnativeBuildReceipt=$receipt"` 复用已封存的 Native 构建，否则发布脚本构建一次。原 PowerShell 发布入口仍可直接使用，内部会调用 Wrapper。回退时成对恢复上一版部署包与符号包，不混用不同版本的符号。
 

@@ -10,9 +10,10 @@ only the newly published first output when its hash is still unchanged. No devic
 installation or on-device acceptance is performed.
 
 .PARAMETER Version
-Version value accepted by the command. Syntax permits A.B.C with an optional
-prerelease suffix; RELEASE.md release policy permits only the three-part form
-matching the reviewed tag. Parser acceptance alone does not authorize a release.
+Use the complete reviewed tag: vA.B.C or vA.B.C-suffix (v1.2.3-beta,
+v1.2.3-rc.1). Lowercase v is required. The nonempty suffix accepts ASCII
+letters, digits, dots and hyphens. Git forbids double dots, trailing dots
+and a final .lock. Both ZIP names retain the exact version.
 
 .PARAMETER Sdk
 Android SDK root containing the required NDK, CMake, and Android build tools.
@@ -39,17 +40,17 @@ Optional sealed receipt for an IDE-built daemon. Repository, source, configurati
 FileInfo objects for the published deployment and symbols ZIP archives.
 
 .EXAMPLE
-./node-serv/AIoT-rk3566/field-network/deploy/Build-Release.ps1 -Version 1.0.0 -Sdk $sdk -Jdk $jdk -Keystore $keystore
+./node-serv/AIoT-rk3566/field-network/deploy/Build-Release.ps1 -Version v1.0.0 -Sdk $sdk -Jdk $jdk -Keystore $keystore
 
 .EXAMPLE
-./node-serv/AIoT-rk3566/field-network/deploy/Build-Release.ps1 -Version 1.0.0 -Sdk $sdk -Jdk $jdk -Evaluation -NativeBuildReceipt $receipt
+./node-serv/AIoT-rk3566/field-network/deploy/Build-Release.ps1 -Version v1.0.0-rc.1 -Sdk $sdk -Jdk $jdk -Evaluation -NativeBuildReceipt $receipt
 
 .NOTES
 Release tags, outputs, and symbol-retention policy are defined in RELEASE.md.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Signed')]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$')]
+    [Parameter(Mandatory)][ValidatePattern('(?-i)\Av[0-9]+\.[0-9]+\.[0-9]+(?:-(?!.*\.\.)(?!.*\.(?:lock)?\z)[A-Za-z0-9.-]+)?\z')]
     [string] $Version,
     [Parameter(Mandatory)][string] $Sdk,
     [Parameter(Mandatory)][string] $Jdk,
