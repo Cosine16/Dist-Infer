@@ -23,7 +23,7 @@ tasks.register("localTest") {
 }
 tasks.register<Exec>("devicePackage") {
     group = "distribution"
-    description = "Build the paired AIoT-RK3566 deployment and symbols ZIPs."
+    description = "Build the paired AIoT-RK3566 deployment and symbols ZIPs with -PreleaseVersion=v1.2.3 or v1.2.3-rc.1."
     dependsOn(":field-network:android:assembleRelease")
     val receipt = providers.gradleProperty("nativeBuildReceipt")
     val version = providers.gradleProperty("releaseVersion")
@@ -46,7 +46,7 @@ tasks.register<Exec>("devicePackage") {
         commandLine(
             listOf(
                 powershell.get(), "-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File", "field-network/deploy/Build-Release.ps1",
-                "-Version", version.orNull ?: error("Set -PreleaseVersion (e.g. 1.0.0)."),
+                "-Version", version.orNull ?: error("Set -PreleaseVersion (e.g. v1.2.3 or v1.2.3-beta)."),
                 "-Sdk", sdk.orNull ?: error("Set -Psdk or ANDROID_HOME."),
                 "-Jdk", jdk.get(), "-Alias", alias.get(),
                 "-UnsignedApk", file("field-network/android/build/outputs/apk/release/android-release-unsigned.apk").absolutePath,

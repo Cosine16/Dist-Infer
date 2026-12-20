@@ -100,7 +100,7 @@ function New-TestSymbolsArchive {
         relevantStatus = @(' M node-serv/AIoT-rk3566/field-network/native/src/main.cpp')
     }
     New-NativeSymbolsArchive -RepositoryRoot $FixtureRepository -SourceSnapshot $snapshot -GitState $git `
-        -BuildDescription $build -Version '1.2.3' -Label '1.2.3-evaluation' -Evaluation $true `
+        -BuildDescription $build -Version 'v1.2.3-rc.1' -Label 'v1.2.3-rc.1-evaluation' -Evaluation $true `
         -UnstrippedElf $Unstripped -DeployedElf $Deployed -ReadElf $ReadElf -OutputPath $OutputPath `
         -WorkRoot (Join-Path $root 'package-work')
     return $snapshot
@@ -198,6 +198,8 @@ try {
         $opened = Open-NativeSymbolsArchive -ArchivePath $symbols -ReadElf $readElf -WorkRoot $root
         try {
             Assert-True -Condition ($opened.Manifest.module.buildId -eq 'abc123def456') -Message 'Build ID round-trip'
+            Assert-True -Condition ($opened.Manifest.release.version -ceq 'v1.2.3-rc.1') -Message 'full prerelease tag round-trip'
+            Assert-True -Condition ($opened.Manifest.release.label -ceq 'v1.2.3-rc.1-evaluation') -Message 'evaluation label round-trip'
             Assert-True -Condition ($opened.Manifest.release.evaluation -eq $true) -Message 'evaluation marker round-trip'
             Assert-True -Condition ($opened.Manifest.module.sha256 -ne $opened.Manifest.deployed.sha256) -Message 'ELF hashes differ'
             $paths = @($opened.Manifest.sources | ForEach-Object { $_.path })
