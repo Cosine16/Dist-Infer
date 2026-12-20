@@ -1,0 +1,11 @@
+config.json
+scheduler.local.json
+__pycache__/
+/downloads/
+/logs/
+/storage.json
+/selection.json
+/node.json
+/node.tmp
+/scheduler.generated.*
+/storage.tmp

@@ -1,0 +1,15 @@
+{
+  "role": "host",
+  "proxy": "",
+  "mirror": "https://hf-mirror.com",
+  "downloads": {
+    "ggml-org/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q8_0.gguf": "49738991d8d1441056f9048043a518bf61ff8c83bb51eed9b621358f7797da30"
+  },
+  "llama": "../../.cache/llama/llama-server.exe",
+  "model": "../../.cache/model.gguf",
+  "alias": "qwen3.5-0.8b-q8",
+  "bind": "127.0.0.1",
+  "port": 8081,
+  "scheduler": "../../.cache/scheduler.exe",
+  "scheduler_config": "../../cluster-ctl/scheduler/config.example.json"
+}
