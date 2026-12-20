@@ -294,3 +294,21 @@ func TestDebugSimultaneousMatchAndPrivateWait(t *testing.T) {
 		t.Fatal("capture was not atomic")
 	}
 }
+
+func TestDebugStableOrder(t *testing.T) {
+	cfg := debugConfig(t, "http://localhost:9000", "5s")
+	cfg.Debug.Capacity = 2
+	h := newTestHandler(cfg, io.Discard)
+	armDebug(t, h)
+	first := startGatedRequest(h, validRequestBody)
+	id := waitHeld(t, h)
+	command(t, h, "arm", publicModel, "", 200)
+	second := startGatedRequest(h, validRequestBody)
+	defer func() { command(t, h, "disable", "", "", 200); <-first; <-second }()
+	waitFor(t, "second hold", func() bool { return len(inspectDebug(t, h).Waiting) == 2 })
+	for i := 0; i < 50; i++ {
+		if inspectDebug(t, h).Waiting[0].ID != id {
+			t.Fatal("refresh moved the first request's action buttons")
+		}
+	}
+}

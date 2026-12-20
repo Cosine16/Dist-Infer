@@ -81,3 +81,38 @@ it("reports a competing cancel, refreshes without replay and confirms cancellati
   expect(page.text()).toContain("已取消，未派发");
   page.unmount();
 });
+
+it("rejects invalid limits, recovers from hung polls and aborts when closed", async () => {
+  vi.useFakeTimers();
+  const signals: AbortSignal[] = [];
+  const hang = (_: string, init: RequestInit) => {
+    signals.push(init.signal!);
+    return new Promise(() => {});
+  };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ ...snapshot(), session }))
+    .mockResolvedValueOnce(jsonResponse({ ...view, capacity: 0 }))
+    .mockResolvedValueOnce(jsonResponse(view))
+    .mockImplementationOnce(hang)
+    .mockResolvedValueOnce(jsonResponse(hit))
+    .mockImplementation(hang);
+  vi.stubGlobal("fetch", fetch);
+  const page = mount(App, { props: { refreshIntervalMs: 60000 } });
+  await flushPromises();
+  await page.findAll("button").find(b => b.text() === "调度调试")!.trigger("click");
+  await page.get('input[type="password"]').setValue("test-secret");
+  await page.get(".debug form").trigger("submit");
+  await flushPromises();
+  expect(page.text()).toContain("调试状态过期");
+  await page.get(".debug form").trigger("submit");
+  await flushPromises();
+  await vi.advanceTimersByTimeAsync(6100);
+  expect(signals[0].aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(page.text()).toContain(id);
+  expect(page.text()).not.toContain("调试状态过期");
+  await vi.advanceTimersByTimeAsync(1000);
+  page.unmount();
+  expect(signals).toHaveLength(2);
+  expect(signals[1].aborted).toBe(true);
+});

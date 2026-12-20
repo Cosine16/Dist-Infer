@@ -74,6 +74,7 @@ func (d *DispatchState) BeginTrace(id string, start time.Time) {
 
 // FinishTrace archives one active request before writing to the client.
 // Call exactly once per [DispatchState.BeginTrace], with a public outcome code.
+// Only time spent held for manual intervention is returned.
 func (d *DispatchState) FinishTrace(id, outcome string) time.Duration {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -109,7 +110,8 @@ func (d *DispatchState) RecentRequests() []TraceSummary {
 }
 
 // LookupTrace returns a snapshot with immutable candidates, or "evicted"
-// for the last 256 removals and "not_found" for other unknown IDs.
+// for the last 256 removals and "not_found" for unknown IDs or active debug
+// holds. The latter become visible again when the hold ends.
 func (d *DispatchState) LookupTrace(id string) (Trace, string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

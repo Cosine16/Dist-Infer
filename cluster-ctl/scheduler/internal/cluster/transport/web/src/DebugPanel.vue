@@ -26,8 +26,9 @@ const stages = ["received", "validation", "debug_hit"];
 const titles = ["接收", "校验", "命中规则"];
 function valid(v: unknown): v is View {
   return isRecord(v) && typeof v.session === "string" && v.session === props.snapshot.session &&
-    typeof v.enabled === "boolean" && typeof v.rule === "string" && count(v.revision) &&
-    count(v.timeout_ms) && count(v.capacity) && Number(v.capacity) <= 64 &&
+    typeof v.enabled === "boolean" && typeof v.rule === "string" && count(v.revision) && Number(v.revision) >= 1 &&
+    count(v.timeout_ms) && Number(v.timeout_ms) >= 1 && Number(v.timeout_ms) <= 300000 &&
+    count(v.capacity) && Number(v.capacity) >= 1 && Number(v.capacity) <= 64 &&
     Array.isArray(v.waiting) && v.waiting.length <= Number(v.capacity) && v.waiting.every(row =>
       isRecord(row) && typeof row.id === "string" && /^req-[0-9a-f]{16}$/.test(row.id) &&
       typeof row.model === "string" && count(row.wait_ms) && count(row.remaining_ms) &&
@@ -63,7 +64,17 @@ async function request(action?: keyof typeof feedback, id?: string) {
   const controller = new AbortController();
   active = controller;
   busy.value = !!action || !view.value;
-  const timer = setTimeout(() => controller.abort(), 5000);
+  // A timed-out command may already have taken effect. Recover by polling,
+  // never by replaying the mutation, even if the old promise settles late.
+  const timer = setTimeout(() => {
+    if (active !== controller) return;
+    active = undefined;
+    busy.value = false;
+    controller.abort();
+    message.value = "";
+    error.value = "调试状态过期，请刷新核对。命令不会自动重试。";
+  }, 5000);
+  controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   try {
     const response = await fetch("/api/v1/debug", {
       method: action ? "POST" : "GET", signal: controller.signal, cache: "no-store", redirect: "error",

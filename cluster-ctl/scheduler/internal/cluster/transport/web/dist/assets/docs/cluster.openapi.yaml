@@ -90,7 +90,7 @@ paths:
                         type: array
                         maxItems: 10
                         items: {$ref: '#/components/schemas/TraceStep'}
-        '404': {description: 未知请求或已超出淘汰索引}
+        '404': {description: 未知请求、超出淘汰索引或正在人工等待。人工等待结束后可查}
         '409': {description: 调度器已重启，快照过期}
         '410': {description: 请求已淘汰，仅追记最近 256 个淘汰编号}
   /nodes/register:

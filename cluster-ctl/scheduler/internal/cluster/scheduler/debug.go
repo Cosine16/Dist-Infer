@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -60,6 +61,7 @@ func (d *DispatchState) Debug(cmd *DebugCommand) (DebugView, string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	g := &d.debug
+	d.pruneDebugLocked()
 	if cmd != nil {
 		if !g.config.Enabled || d.draining || cmd.Revision != g.revision {
 			return DebugView{}, "conflict"
@@ -109,6 +111,13 @@ func (d *DispatchState) Debug(cmd *DebugCommand) (DebugView, string) {
 		t := d.traces[id]
 		v.Waiting = append(v.Waiting, DebugWait{ID: id, Model: t.Model, WaitMS: now.Sub(h.start).Milliseconds(), RemainingMS: max(0, h.deadline.Sub(now).Milliseconds()), Steps: slices.Clone(t.Steps)})
 	}
+	// Keep actions attached to stable rows across refreshes.
+	slices.SortFunc(v.Waiting, func(a, b DebugWait) int {
+		if order := g.held[a.ID].start.Compare(g.held[b.ID].start); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
 	return v, ""
 }
 
@@ -122,6 +131,16 @@ func (d *DispatchState) stopDebugLocked(reason string) {
 	}
 }
 
+// The handler goroutine may not have resumed when its deadline passes.
+func (d *DispatchState) pruneDebugLocked() {
+	now := time.Now()
+	for id, h := range d.debug.held {
+		if h.ctx.Err() != nil || !now.Before(h.deadline) {
+			d.resolveDebugLocked(id, "debug_timeout")
+		}
+	}
+}
+
 // captureLocked consumes the one-shot rule before another request can match.
 func (d *DispatchState) captureLocked(ctx context.Context, id, model string, t *Trace) (*hold, *Rejection) {
 	g := &d.debug
@@ -130,6 +149,7 @@ func (d *DispatchState) captureLocked(ctx context.Context, id, model string, t *
 	}
 	g.rule = ""
 	g.revision++
+	d.pruneDebugLocked()
 	t.step("debug_hit")
 	if len(g.held) >= g.config.Capacity {
 		return nil, &Rejection{"debug_queue_full", "debug waiting queue is full"}
