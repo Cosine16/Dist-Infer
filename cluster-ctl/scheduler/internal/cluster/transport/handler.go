@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,11 +18,12 @@ import (
 )
 
 type handler struct {
-	chat    inference.Service
-	monitor monitorHandler
-	maxBody int64
-	logger  *slog.Logger
-	nextID  atomic.Uint64
+	debugToken string
+	chat       inference.Service
+	monitor    monitorHandler
+	maxBody    int64
+	logger     *slog.Logger
+	nextID     atomic.Uint64
 }
 
 // NewHandler builds a handler over the validated static configuration and the
@@ -36,11 +38,19 @@ func NewHandler(cfg config.Config, state *scheduler.DispatchState, registry *dis
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var token string
+	if cfg.Debug.Enabled {
+		admin := os.Getenv("CLUSTER_ADMIN_TOKEN")
+		if len(admin) >= 24 && admin != os.Getenv("CLUSTER_JOIN_TOKEN") {
+			token = admin
+		}
+	}
 	return &handler{
-		chat:    inference.Service{State: state, Backend: executor},
-		monitor: newMonitorHandler(cfg, state, registry),
-		maxBody: cfg.MaxRequestBodyBytes,
-		logger:  logger,
+		debugToken: token,
+		chat:       inference.Service{State: state, Backend: executor},
+		monitor:    newMonitorHandler(cfg, state, registry),
+		maxBody:    cfg.MaxRequestBodyBytes,
+		logger:     logger,
 	}
 }
 
@@ -61,6 +71,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"model", attempt.Model,
 			"dispatched", attempt.Dispatched,
 			"status", writer.statusCode(),
+			"debug_ms", attempt.DebugWait.Milliseconds(),
 			"queue_ms", attempt.QueueWait.Milliseconds(),
 			"duration_ms", time.Since(started).Milliseconds(),
 		}
@@ -73,6 +84,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logger.Info("request completed", attributes...)
 	}()
 
+	if r.URL.Path == "/api/v1/debug" && h.debugToken != "" {
+		h.serveDebug(writer, r, requestID)
+		return
+	}
 	if r.URL.Path == requestsPath || strings.HasPrefix(r.URL.Path, requestsPath+"/") {
 		h.monitor.serveRequests(writer, r)
 		return

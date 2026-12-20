@@ -43,6 +43,7 @@ type Step struct {
 // omitted candidates or shortened labels. Treat snapshots as read-only.
 type Trace struct {
 	TraceSummary
+	DebugWaitUS   int64  `json:"debug_wait_us"`
 	Retries       int    `json:"unsuccessful_rechecks"`
 	Truncated     bool   `json:"truncated"`
 	Steps         []Step `json:"steps"`
@@ -73,7 +74,8 @@ func (d *DispatchState) BeginTrace(id string, start time.Time) {
 
 // FinishTrace archives one active request before writing to the client.
 // Call exactly once per [DispatchState.BeginTrace], with a public outcome code.
-func (d *DispatchState) FinishTrace(id, outcome string) {
+// Only time spent held for manual intervention is returned.
+func (d *DispatchState) FinishTrace(id, outcome string) time.Duration {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	t := d.traces[id]
@@ -93,6 +95,7 @@ func (d *DispatchState) FinishTrace(id, outcome string) {
 		d.evicted = append(d.evicted, oldest)
 	}
 	d.history = append(d.history, id)
+	return time.Duration(t.DebugWaitUS) * time.Microsecond
 }
 
 // RecentRequests returns the last 128 completed attempts, newest first.
@@ -107,11 +110,15 @@ func (d *DispatchState) RecentRequests() []TraceSummary {
 }
 
 // LookupTrace returns a snapshot with immutable candidates, or "evicted"
-// for the last 256 removals and "not_found" for other unknown IDs.
+// for the last 256 removals and "not_found" for unknown IDs or active debug
+// holds. The latter become visible again when the hold ends.
 func (d *DispatchState) LookupTrace(id string) (Trace, string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	t := d.traces[id]
+	if d.debug.held[id] != nil {
+		return Trace{}, "not_found"
+	}
 	if t == nil {
 		if slices.Contains(d.evicted, id) {
 			return Trace{}, "evicted"

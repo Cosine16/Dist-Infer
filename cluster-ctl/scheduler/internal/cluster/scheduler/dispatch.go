@@ -25,7 +25,8 @@ func (r *Rejection) Outcome() string {
 
 // Dispatch selects an instance and holds its slot until execute returns.
 // The callback runs without the state lock. The callback returns a demotion decision and a public outcome code.
-// A nonempty target pins execution and rejects immediately if capacity is unavailable.
+// Once any debug hold ends, a nonempty target pins execution and rejects
+// immediately if capacity is unavailable.
 // requestID must be unique throughout the lifetime of this dispatch state.
 func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target string, execute func(config.Instance, string) (bool, string)) (time.Duration, *Rejection) {
 	d.mu.Lock()
@@ -50,7 +51,16 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 			return 0, &Rejection{"model_not_found", "model unavailable on selected instance"}
 		}
 	}
+	hold, rejected := d.captureLocked(ctx, requestID, model, trace)
 	d.mu.Unlock()
+	if rejected != nil {
+		return 0, rejected
+	}
+	if hold != nil {
+		if rejected := d.waitDebug(requestID, hold); rejected != nil {
+			return 0, rejected
+		}
+	}
 	reserved, waited, denied := d.acquire(ctx, model, target, trace)
 	event := Event{ID: requestID, Model: model}
 	if denied != nil {

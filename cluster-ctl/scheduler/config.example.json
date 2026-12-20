@@ -5,6 +5,11 @@
   "health_check_interval": "1s",
   "health_check_timeout": "1s",
   "shutdown_timeout": "15s",
+  "debug": {
+    "enabled": false,
+    "capacity": 4,
+    "timeout": "30s"
+  },
   "monitor": {
     "instance_id": "local-scheduler",
     "refresh_interval": "5s"

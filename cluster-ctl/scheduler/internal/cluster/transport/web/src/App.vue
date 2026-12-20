@@ -4,6 +4,8 @@ import { startMonitor } from "./monitor";
 import DeviceBranch from "./DeviceBranch.vue";
 import Chat from "./Chat.vue";
 import Manager from "./Manager.vue";
+import DebugPanel from "./DebugPanel.vue";
+const debugging = ref(false);
 const managing = ref("");
 import type { Device, Service } from "./types";
 import NodePanel from "./NodePanel.vue";
@@ -54,6 +56,7 @@ onUnmounted(monitor.stop);
         <button class="primary" :disabled="state.refreshing" :aria-busy="state.refreshing" @click="monitor.refresh">
           <Icon name="refresh" />立即刷新
         </button>
+        <button v-if="snapshot && !debugging" @click="debugging = true">调度调试</button>
       </div>
       <div v-if="state.phase === 'unknown' || state.phase === 'stale'" class="warning" role="alert">
         {{ state.phase === "unknown" ? "监视中断" : "状态过期" }}，{{ snapshot ? "当前展示最后一次成功快照" : "尚未获得状态快照" }}
@@ -66,6 +69,7 @@ onUnmounted(monitor.stop);
           <div><Icon name="queue"/><span>排队请求</span><b>{{ waiting }}</b></div>
           <div :class="{ danger: failed.length }"><Icon name="alert"/><span>不可用节点</span><b>{{ failed.length }}</b></div>
         </section>
+        <DebugPanel v-if="debugging" :key="snapshot.session" :snapshot="snapshot" :queued="waiting" :executing="jobs.length" @close="debugging = false" />
         <Manager v-if="managing" :key="managing" :node="managing" @close="managing=''"/>
         <section class="fabric">
           <div class="row">

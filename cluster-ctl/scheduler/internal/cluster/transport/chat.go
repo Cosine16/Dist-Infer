@@ -57,6 +57,6 @@ func (h *handler) serveChat(writer http.ResponseWriter, r *http.Request, request
 	case result.Failed != nil:
 		outcome = result.Failed.Outcome()
 	}
-	h.chat.State.FinishTrace(requestID, outcome)
+	attempt.DebugWait = h.chat.State.FinishTrace(requestID, outcome)
 	writeChatResult(writer, result)
 }
