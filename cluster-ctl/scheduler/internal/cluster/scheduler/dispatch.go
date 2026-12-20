@@ -50,7 +50,16 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 			return 0, &Rejection{"model_not_found", "model unavailable on selected instance"}
 		}
 	}
+	hold, rejected := d.captureLocked(ctx, requestID, model, trace)
 	d.mu.Unlock()
+	if rejected != nil {
+		return 0, rejected
+	}
+	if hold != nil {
+		if rejected := d.waitDebug(requestID, hold); rejected != nil {
+			return 0, rejected
+		}
+	}
 	reserved, waited, denied := d.acquire(ctx, model, target, trace)
 	event := Event{ID: requestID, Model: model}
 	if denied != nil {

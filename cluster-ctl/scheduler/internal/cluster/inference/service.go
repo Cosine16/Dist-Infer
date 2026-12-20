@@ -28,9 +28,9 @@ type Service struct {
 // Attempt describes one request for access logging. Dispatched means execution
 // began, not that the backend received the request or returned successfully.
 type Attempt struct {
-	Model, Instance      string
-	Dispatched           bool
-	QueueWait, Execution time.Duration
+	Model, Instance                 string
+	Dispatched                      bool
+	DebugWait, QueueWait, Execution time.Duration
 }
 
 // Result contains a completion on success, otherwise either a pre-dispatch

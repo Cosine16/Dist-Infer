@@ -19,6 +19,7 @@ import (
 //
 // The zero value is not usable; construct with NewDispatchState.
 type DispatchState struct {
+	debug   debugGate
 	managed map[string][]Managed
 	mu      sync.Mutex
 
@@ -99,6 +100,7 @@ type lease struct {
 // NewDispatchState creates initially unavailable instances from a validated configuration.
 func NewDispatchState(cfg config.Config) *DispatchState {
 	state := &DispatchState{
+		debug: debugGate{config: cfg.Debug, revision: 1},
 
 		byID:   make(map[string]*instanceState, len(cfg.Instances)),
 		queues: make(map[string]*modelQueueState, len(cfg.Models)),
@@ -401,6 +403,7 @@ func (d *DispatchState) BeginShutdown() {
 		return
 	}
 	d.draining = true
+	d.stopDebugLocked("debug_shutdown")
 	var woken []*queueEntry
 	for _, queue := range d.queues {
 		woken = append(woken, queue.entries...)

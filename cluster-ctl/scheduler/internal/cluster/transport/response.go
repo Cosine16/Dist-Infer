@@ -33,7 +33,11 @@ func writeChatResult(writer http.ResponseWriter, result inference.Result) {
 		switch rejected.Kind {
 		case "model_not_found":
 			status = http.StatusNotFound
-		case "queue_full":
+		case "debug_timeout":
+			status = http.StatusGatewayTimeout
+		case "debug_canceled":
+			status = http.StatusConflict
+		case "queue_full", "debug_queue_full":
 			status = http.StatusTooManyRequests
 		case "backend_unavailable":
 			status = http.StatusBadGateway

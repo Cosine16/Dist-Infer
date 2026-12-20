@@ -70,8 +70,8 @@ func main() {
 		BaseContext:       func(net.Listener) context.Context { return requestCtx },
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
-		// A request may wait through the longest configured queue, then
-		// execute; validation bounds both so the deadline cannot overflow.
+		// Include the optional debug hold before model queue and execution.
+		// Configuration validation bounds the complete synchronous write budget.
 		WriteTimeout: cfg.ServerWriteTimeout(),
 		IdleTimeout:  idleTimeout,
 	}

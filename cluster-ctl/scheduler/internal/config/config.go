@@ -126,10 +126,19 @@ type MonitorConfig struct {
 	RefreshInterval Duration `json:"refresh_interval"`
 }
 
+// DebugConfig permits an authenticated administrator to start a debug
+// session. Capacity and Timeout bound held requests separately from model queues.
+type DebugConfig struct {
+	Enabled  bool     `json:"enabled"`
+	Capacity int      `json:"capacity"`
+	Timeout  Duration `json:"timeout"`
+}
+
 // Config is complete after Load returns; changes require a process restart.
 // Instances and Models are the single normalized source of the instance/model
 // mapping, whether the file used the legacy or the canonical form.
 type Config struct {
+	Debug               DebugConfig
 	ManagedOnly         bool
 	ListenAddress       string
 	MaxRequestBodyBytes int64
@@ -153,18 +162,35 @@ func (c Config) MaxQueueTimeout() time.Duration {
 	return longest
 }
 
+// Include dynamically registered models, even alongside static mappings.
+func (c Config) queueBudget() time.Duration {
+	queue := c.MaxQueueTimeout()
+	if !c.Debug.Enabled {
+		return queue
+	}
+	return max(queue, DefaultQueueTimeout)
+}
+
+func (c Config) debugBudget() time.Duration {
+	if c.Debug.Enabled {
+		return c.Debug.Timeout.Duration
+	}
+	return 0
+}
+
 // ServerWriteTimeout returns the HTTP server write deadline: the longest
-// allowed queue wait, plus one execution timeout, plus the single slack
+// allowed queue and optional debug waits, plus one execution timeout, plus the single slack
 // value. Validation rejects configurations whose values would overflow this
 // sum, so the addition here stays inside time.Duration.
 func (c Config) ServerWriteTimeout() time.Duration {
-	return c.MaxQueueTimeout() + c.ExecutionTimeout.Duration + ServerWriteTimeoutSlack
+	return c.queueBudget() + c.debugBudget() + c.ExecutionTimeout.Duration + ServerWriteTimeoutSlack
 }
 
 // Raw JSON shapes. backend/backends and backend_model/backends stay raw so
 // normalization can reject explicitly mixed forms even when one side is null
 // or empty: presence of the key, not its value, decides the form.
 type fileConfig struct {
+	Debug               DebugConfig     `json:"debug"`
 	ManagedOnly         bool            `json:"managed_only"`
 	ListenAddress       string          `json:"listen_address"`
 	MaxRequestBodyBytes int64           `json:"max_request_body_bytes"`
@@ -223,6 +249,7 @@ func Load(path string) (Config, error) {
 	}
 
 	raw := fileConfig{
+		Debug:               DebugConfig{Capacity: 4, Timeout: Duration{30 * time.Second}},
 		ListenAddress:       DefaultListenAddress,
 		MaxRequestBodyBytes: DefaultMaxRequestBodyBytes,
 		ExecutionTimeout:    Duration{Duration: DefaultExecutionTimeout},
@@ -272,6 +299,7 @@ func decodeStrict(raw json.RawMessage, target any) error {
 // backend form the file used.
 func normalize(raw fileConfig) (Config, error) {
 	cfg := Config{
+		Debug:               raw.Debug,
 		ListenAddress:       raw.ListenAddress,
 		MaxRequestBodyBytes: raw.MaxRequestBodyBytes,
 		ExecutionTimeout:    raw.ExecutionTimeout,
@@ -541,10 +569,13 @@ func (c Config) validate() error {
 	if err := validateConfiguredDuration("monitor.refresh_interval", c.Monitor.RefreshInterval.Duration); err != nil {
 		return err
 	}
-	// The server write deadline is the longest queue wait plus one execution
+	// The server write deadline covers the queue and debug waits, one execution
 	// timeout plus slack; compare through subtraction so the check itself
 	// cannot overflow time.Duration.
-	if c.MaxQueueTimeout() > time.Duration(math.MaxInt64)-c.ExecutionTimeout.Duration-ServerWriteTimeoutSlack {
+	if c.Debug.Enabled && (c.Debug.Capacity < 1 || c.Debug.Capacity > 64 || c.Debug.Timeout.Duration < time.Millisecond || c.Debug.Timeout.Duration > 5*time.Minute) {
+		return errors.New("debug requires capacity 1..64 and timeout 1ms..5m")
+	}
+	if c.queueBudget() > time.Duration(math.MaxInt64)-c.ExecutionTimeout.Duration-ServerWriteTimeoutSlack-c.debugBudget() {
 		return errors.New("queue_timeout and execution_timeout together exceed the supported maximum duration")
 	}
 	if err := c.validateDevices(); err != nil {
