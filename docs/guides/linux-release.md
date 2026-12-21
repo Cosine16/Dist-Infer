@@ -28,7 +28,6 @@ dist-infer up
 本机执行 `ssh -N -L 18080:127.0.0.1:8080 用户名@ECS地址`，访问 <http://127.0.0.1:18080/>，选中节点 → 节点管理 → 输入管理员令牌。节点刚启动时如未出现，等一次心跳。无需对公网开放 8080、9000、8787 或模型端口。推理接口不使用管理令牌保护，不要直接对公网监听。
 
 - [集群管理文档](http://127.0.0.1:18080/docs/) 和 [节点直连文档](http://127.0.0.1:18080/docs/#manager) 同源只读，不发送试调请求；原始契约为 `GET /docs/cluster.openapi.yaml` 和 `GET /docs/manager.openapi.yaml`。节点契约中的相对地址指向 Manager，不是 Scheduler。
-- 现有 `GET /api/v1/monitor/status` 与 `POST /v1/chat/completions` 见 [Scheduler 指南](../../cluster-ctl/scheduler/README.md)，不属于两份管理契约。
 - 需要分机时分别执行 `dist-infer scheduler -config /path/to/scheduler.json` 和 `dist-infer manager init|join|serve`（每次一个子命令），令牌、TLS 和目录参数见 [Manager 指南](../../node-serv/manager/README.md)。不要在同一目录同时运行 up 和独立 Manager。
 
 ## 构建和发布

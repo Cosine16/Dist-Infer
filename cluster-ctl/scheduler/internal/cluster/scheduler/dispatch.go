@@ -30,15 +30,16 @@ func (r *Rejection) Outcome() string {
 // requestID must be unique throughout the lifetime of this dispatch state.
 func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target string, execute func(config.Instance, string) (bool, string)) (time.Duration, *Rejection) {
 	d.mu.Lock()
-	if _, exists := d.queues[model]; !exists {
+	if rejection := d.modelRejectionLocked(model); rejection != nil {
 		d.mu.Unlock()
-		return 0, &Rejection{"model_not_found", "cluster model is not configured"}
+		return 0, rejection
 	}
 	trace := d.traces[requestID]
 	if trace != nil {
 		trace.Model = trace.label(model)
 	}
-	if target != "" {
+	// Only a valid target may consume a one-shot debug rule. Admission checks again after any hold.
+	if target != "" && d.debug.enabled && d.debug.rule == model {
 		found := false
 		for _, m := range d.queues[model].mappings {
 			if m.InstanceID == target {
@@ -64,6 +65,9 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 	reserved, waited, denied := d.acquire(ctx, model, target, trace)
 	event := Event{ID: requestID, Model: model}
 	if denied != nil {
+		if denied.Kind == "model_not_found" {
+			return waited, denied
+		}
 		event.Kind = denied.Outcome()
 		d.mu.Lock()
 		d.recordLocked(event)
@@ -83,7 +87,9 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 	i.jobs = append(i.jobs, Job{ID: requestID, Model: model, Started: time.Now().UTC()})
 	d.mu.Unlock()
 	demote := false
-	defer func() { d.release(reserved, demote, event) }()
+	defer func() {
+		d.release(reserved, demote, event)
+	}()
 	demote, event.Kind = execute(config.Instance{ID: reserved.instance.id, URL: reserved.instance.url}, reserved.backend)
 	d.mu.Lock()
 	trace.step("executed")

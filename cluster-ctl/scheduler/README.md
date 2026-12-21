@@ -14,6 +14,81 @@ go build ./cluster-ctl/scheduler/...
 
 Target development pull requests at `main`. Reserve `release` for publishing approved versions.
 
+## 双节点回归测试
+
+在仓库根目录运行以下命令。默认测试使用回环 HTTP 后端和模拟 llama-server 的测试子进程，无需模型、远端机器或管理凭据。
+
+```powershell
+go test -count=1 ./cluster-ctl/scheduler/... ./node-serv/manager/...
+```
+
+动态节点测试通过管理接口注册两个单槽实例，验证聊天轮询、六个并发请求中四个等待、故障切换与恢复。排空测试让两个请求逆序结束，检查最后一个请求释放后监视快照不再包含失效实例。Manager 测试通过任务接口检查模型损坏提示及日志脱敏。
+
+### 实机前置条件
+
+准备两台已授权且空闲的 Windows 测试机。每台机器运行一个 [Manager](../../node-serv/manager/README.md)，并向同一台仅动态注册的 Scheduler 发布一个运行中的 `chat` 实例。两个实例必须可调度，启动配置的 `parallel` 必须为 1。Monitor 应恰好显示两个不同 Manager 的单槽 `chat` 路由，测试期间不要发送其他请求。
+
+动态模型需要至少四个等待槽。默认 `queue_capacity` 为 16，默认 `queue_timeout` 为 15 秒。并发测试使用 32 个输出 token，避免排队请求因测试负载本身超时。硬件过慢或模型启动过慢仍会使测试失败，这不构成通过证据。
+
+实机测试只连接 `DIST_INFER_PAIR_URL` 指定的 Scheduler。测试不部署服务，不使用 SSH，不修改防火墙。生命周期测试还需要 Scheduler 管理员令牌，通过现有 `/api/v1/nodes/{node}/instances/{instance}` 代理调用 Manager API。
+
+### 环境变量和副作用
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `DIST_INFER_PAIR_URL` | Scheduler 根地址。设置后启用 smoke 和并发测试 |
+| `DIST_INFER_ADMIN_TOKEN` | Scheduler 管理员令牌，仅生命周期测试读取 |
+| `DIST_INFER_LIVE_LIFECYCLE` | 必须显式设为 `1` 才启用生命周期测试 |
+
+三个实机测试默认跳过。设置 `DIST_INFER_PAIR_URL` 后运行整个 transport 包会执行其中两个测试。生命周期测试只在三个变量同时满足条件时执行。
+
+| 测试 | 推理请求 | 副作用和通过条件 |
+| --- | --- | --- |
+| `TestLiveManagedPair` | 六次串行请求，每次 `max_tokens=32` | 不修改实例。每个 Manager 必须恰好完成三次，响应必须非空并带 `X-Request-ID`，Monitor 必须有对应 `completed` 事件 |
+| `TestLiveManagedPairConcurrent` | 六次并发请求，每次 `max_tokens=32` | 不修改实例。Monitor 必须实际显示两个执行中作业、每实例最多一个作业和 `waiting[chat]=4`，最后六个请求全部成功。推理过快而未观察到该状态时明确失败为未验证 |
+| `TestLiveManagedLifecycle` | 共六次，其中长请求使用 `max_tokens=256`，其余使用 32 | 对两个实例执行 `restart?force=true`，依次执行不带 `force` 的 `stop`，最后执行 `start`。测试造成暂时不可用，检查 503 `model_unavailable`、404 `model_not_found`、执行中停止、租约后清理和恢复。长请求可能成功，也可能因停止返回 502 `backend_unavailable` |
+
+表中的请求数不包括 Monitor、实例和任务轮询。测试日志只包含聚合状态、请求 ID 和实例 ID，不记录令牌、地址或响应正文。
+
+### 独立运行 smoke
+
+```powershell
+$env:DIST_INFER_PAIR_URL = 'http://127.0.0.1:8080'
+try {
+    go test -count=1 -v ./cluster-ctl/scheduler/internal/cluster/transport -run '^TestLiveManagedPair$'
+} finally {
+    Remove-Item Env:DIST_INFER_PAIR_URL
+}
+```
+
+### 独立运行并发队列
+
+```powershell
+$env:DIST_INFER_PAIR_URL = 'http://127.0.0.1:8080'
+try {
+    go test -count=1 -v ./cluster-ctl/scheduler/internal/cluster/transport -run '^TestLiveManagedPairConcurrent$'
+} finally {
+    Remove-Item Env:DIST_INFER_PAIR_URL
+}
+```
+
+### 独立运行实例生命周期
+
+```powershell
+$env:DIST_INFER_PAIR_URL = 'http://127.0.0.1:8080'
+$env:DIST_INFER_ADMIN_TOKEN = '替换为 Scheduler 管理员令牌'
+$env:DIST_INFER_LIVE_LIFECYCLE = '1'
+try {
+    go test -count=1 -v -timeout=15m ./cluster-ctl/scheduler/internal/cluster/transport -run '^TestLiveManagedLifecycle$'
+} finally {
+    Remove-Item Env:DIST_INFER_PAIR_URL
+    Remove-Item Env:DIST_INFER_ADMIN_TOKEN
+    Remove-Item Env:DIST_INFER_LIVE_LIFECYCLE
+}
+```
+
+生命周期测试的失败清理会尝试启动未运行的两个实例，并等待它们达到 `desired=true`、`status=running`。强制终止测试、断网或机器关机可能绕过清理。执行者必须检查两个 Manager 和 Monitor；如有实例未运行，通过现有 Scheduler 代理分别调用 `start`，确认两个实例恢复运行且聊天路由可用。不要把令牌或含凭据的地址写入日志。
+
 ## Run locally
 
 [Windows 笔记本部署与完整推理验证](../spike/README.md)涵盖模型下载、校验、启动、心跳检查和请求日志核对。

@@ -71,7 +71,7 @@ func (n *nodes) expire(now time.Time) {
 		if v.Online && now.Sub(v.Seen) > 35*time.Second {
 			v.Online = false
 			n.members[id] = v
-			n.state.Reconcile(id, nil, true)
+			n.state.ExpireNode(id)
 		}
 	}
 }
@@ -124,7 +124,7 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		v = member{b.ID, time.Now(), true, host, scheme + net.JoinHostPort(host, strconv.Itoa(b.Port)), b.Token}
 		n.members[b.ID] = v
-		n.state.Reconcile(b.ID, nil, false)
+		n.state.RegisterNode(b.ID)
 		writeJSON(w, 200, v)
 		return
 	}
@@ -144,7 +144,14 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 			ID, PublicModel string
 			Port, Capacity  int
 		}
-		if json.NewDecoder(r.Body).Decode(&items) != nil || len(items) > 256 {
+		unavailable := r.URL.Query()["unavailable"]
+		for _, name := range unavailable {
+			if !label.MatchString(name) {
+				w.WriteHeader(400)
+				return
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&items) != nil || len(items)+len(unavailable) > 256 {
 			w.WriteHeader(400)
 			return
 		}
@@ -160,7 +167,7 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 			seen[x.ID] = true
 			rows = append(rows, scheduler.Managed{ID: "manager:" + id + ":" + x.ID, URL: "http://" + net.JoinHostPort(host, strconv.Itoa(x.Port)) + "/v1/chat/completions", Model: x.PublicModel, Capacity: x.Capacity})
 		}
-		writeJSON(w, 200, map[string]int{"busy": n.state.Reconcile(id, rows, false)})
+		writeJSON(w, 200, map[string]int{"busy": n.state.Reconcile(id, rows, unavailable)})
 		return
 	}
 	if !auth(n.admin) {
@@ -186,7 +193,7 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 		case "DELETE":
 			n.revoked[id] = true
 			delete(n.members, id)
-			n.state.Reconcile(id, nil, true)
+			n.state.RemoveNode(id)
 			w.WriteHeader(204)
 		default:
 			w.WriteHeader(405)
