@@ -28,6 +28,7 @@ paths:
           description: 成功
           headers:
             X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Completion'}
@@ -35,6 +36,7 @@ paths:
           description: 请求无效时为 invalid_request_error；后端返回 HTTP 400 时为 backend_error。
           headers:
             X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -42,6 +44,7 @@ paths:
           description: 公开模型不存在或未映射到目标实例，error.type 为 model_not_found。
           headers:
             X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -50,6 +53,7 @@ paths:
           headers:
             Allow: {description: 允许的方法, schema: {type: string, enum: [POST]}}
             X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -57,6 +61,7 @@ paths:
           description: 模型等待队列已满，error.type 为 queue_full。
           headers:
             X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -64,6 +69,7 @@ paths:
           description: 连接失败或等待取消时为 backend_unavailable；后端响应无效时为 backend_error。
           headers:
             X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -71,6 +77,7 @@ paths:
           description: error.type 为 model_unavailable、instance_busy、queue_timeout 或 scheduler_shutting_down。
           headers:
             X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -78,6 +85,7 @@ paths:
           description: 后端执行或响应读取超时，error.type 为 backend_timeout。
           headers:
             X-Request-ID: {$ref: '#/components/headers/RequestID'}
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -920,6 +928,9 @@ components:
     RequestID:
       description: Scheduler 生成的进程内请求 ID，成功和错误响应均返回。
       schema: {type: string, pattern: '^req-[0-9a-f]{16}$'}
+    TraceID:
+      description: 随机 Scheduler 会话与进程内请求 ID 的组合；忽略调用方提供的值，聊天成功和错误响应均返回。
+      schema: {type: string, pattern: '^[0-9a-f]{32}-req-[0-9a-f]{16}$'}
   parameters:
     MonitorSession:
       name: X-Monitor-Session
@@ -1179,9 +1190,13 @@ components:
                 items: {$ref: '#/components/schemas/TraceStep'}
     TraceSummary:
       type: object
-      required: [id, model, started, elapsed_us, outcome]
+      required: [id, trace_id, model, started, elapsed_us, outcome]
       properties:
         id: {type: string, example: req-0000000000000001}
+        trace_id:
+          type: string
+          pattern: '^[0-9a-f]{32}-req-[0-9a-f]{16}$'
+          description: 随机 Scheduler 会话与请求 ID 的组合，可区分重启后复用的请求 ID
         model: {type: string, description: 已确认的公开模型，否则为空}
         started: {type: string, format: date-time}
         elapsed_us: {type: integer, minimum: 0}

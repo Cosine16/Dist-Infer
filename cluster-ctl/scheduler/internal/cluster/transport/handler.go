@@ -64,6 +64,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writer.Header().Set("X-Monitor-Session", h.monitor.session)
 
 	var attempt inference.Attempt
+	var traceID, outcome string
+	queueMeasured := false
 	defer func() {
 		attributes := []any{
 			"request_id", requestID,
@@ -75,10 +77,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"queue_ms", attempt.QueueWait.Milliseconds(),
 			"duration_ms", time.Since(started).Milliseconds(),
 		}
+		if traceID != "" {
+			attributes = append(attributes, "trace_id", traceID, "outcome", outcome)
+			if queueMeasured {
+				attributes = append(attributes, "queue_us", attempt.QueueWait.Microseconds())
+			}
+		}
 		if attempt.Dispatched {
 			attributes = append(attributes,
 				"backend_instance", attempt.Instance,
 				"execution_ms", attempt.Execution.Milliseconds(),
+				"execution_us", attempt.Execution.Microseconds(),
 			)
 		}
 		h.logger.Info("request completed", attributes...)
@@ -122,8 +131,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(writer, http.StatusNotFound, "not_found", "endpoint not found")
 		return
 	}
-	h.chat.State.BeginTrace(requestID, started)
-	h.serveChat(writer, r, requestID, &attempt)
+	// The random monitor session keeps trace IDs distinct when another handler
+	// or a restarted scheduler reuses the process-local request ID.
+	traceID = h.monitor.session + "-" + requestID
+	writer.Header().Set("X-Trace-ID", traceID)
+	h.chat.State.BeginTrace(requestID, traceID, started)
+	outcome, queueMeasured = h.serveChat(writer, r, requestID, &attempt)
 }
 
 type statusWriter struct {

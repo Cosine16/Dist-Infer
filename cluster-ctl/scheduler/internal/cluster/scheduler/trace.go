@@ -6,10 +6,12 @@ import (
 )
 
 // TraceSummary identifies a chat attempt within one scheduler session.
+// TraceID also contains the random process session to distinguish reused IDs.
 // Started is UTC. ElapsedUS measures monotonic microseconds since receipt.
 // Outcome remains "processing" until admission or execution has concluded.
 type TraceSummary struct {
 	ID        string    `json:"id"`
+	TraceID   string    `json:"trace_id"`
 	Model     string    `json:"model"`
 	Started   time.Time `json:"started"`
 	Outcome   string    `json:"outcome"`
@@ -60,9 +62,10 @@ func (t *Trace) step(stage string) *Step {
 }
 
 // BeginTrace runs before parsing. The ID must be unique for the lifetime of
-// this dispatch state. Only configured labels may be attached later.
-func (d *DispatchState) BeginTrace(id string, start time.Time) {
-	t := &Trace{TraceSummary: TraceSummary{ID: id, Started: start.UTC(), Outcome: "processing"}, start: start, Steps: []Step{{Stage: "received"}}}
+// this dispatch state; traceID must also distinguish other process sessions.
+// Only configured labels may be attached later.
+func (d *DispatchState) BeginTrace(id, traceID string, start time.Time) {
+	t := &Trace{TraceSummary: TraceSummary{ID: id, TraceID: traceID, Started: start.UTC(), Outcome: "processing"}, start: start, Steps: []Step{{Stage: "received"}}}
 	t.step("validation")
 	d.mu.Lock()
 	defer d.mu.Unlock()
