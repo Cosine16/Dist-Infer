@@ -292,3 +292,77 @@ describe("startMonitor", () => {
     expect(monitor.state.phase).toBe("healthy");
   });
 });
+
+
+describe("backend instance metrics validation", () => {
+  it("accepts older snapshots without metrics and current empty samples", async () => {
+    const old = snapshot().backend_instances[0];
+    const current = {
+      ...old,
+      metrics: {
+        running: 0,
+        succeeded: 0,
+        failed: 0,
+        canceled: 0,
+        timeouts: 0,
+        unavailable: 0,
+        average_us: null,
+        last_us: null,
+        updated_at: null,
+        stale: false,
+      },
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(snapshot({ backend_instances: [old] })))
+      .mockResolvedValueOnce(jsonResponse(snapshot({ backend_instances: [current] })));
+    const monitor = startMonitor({
+      refreshIntervalMs: 5000,
+      fetch: fetchMock,
+      setInterval: vi.fn(() => 17),
+      clearInterval: vi.fn(),
+    });
+
+    await monitor.ready;
+    expect(monitor.state.snapshot?.backend_instances[0]?.metrics).toBeUndefined();
+    await monitor.refresh();
+    expect(monitor.state.phase).toBe("healthy");
+    expect(monitor.state.snapshot?.backend_instances[0]?.metrics?.average_us).toBeNull();
+    monitor.stop();
+  });
+
+  it.each([
+    ["negative counter", { running: -1 }],
+    ["non-boolean stale flag", { stale: "false" }],
+    ["invalid update time", { updated_at: "yesterday" }],
+    ["invalid nullable duration", { average_us: "0" }],
+  ])("rejects %s", async (_label, override) => {
+    const instance = snapshot().backend_instances[0];
+    const metrics = {
+      running: 0,
+      succeeded: 0,
+      failed: 0,
+      canceled: 0,
+      timeouts: 0,
+      unavailable: 0,
+      average_us: 0,
+      last_us: 0,
+      updated_at: "2026-12-21T04:00:00Z",
+      stale: false,
+      ...override,
+    };
+    const monitor = startMonitor({
+      refreshIntervalMs: 5000,
+      fetch: vi.fn().mockResolvedValue(jsonResponse({
+        ...snapshot(),
+        backend_instances: [{ ...instance, metrics }],
+      })),
+      setInterval: vi.fn(() => 17),
+      clearInterval: vi.fn(),
+    });
+
+    await monitor.ready;
+    expect(monitor.state.phase).toBe("unknown");
+    expect(monitor.state.snapshot).toBeNull();
+    monitor.stop();
+  });
+});

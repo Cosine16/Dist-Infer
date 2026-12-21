@@ -76,7 +76,7 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 	}
 	if ctx.Err() != nil {
 		event.Kind = "canceled"
-		d.release(reserved, false, event)
+		d.release(reserved, false, event, nil)
 		return waited, canceledWait()
 	}
 	i := reserved.instance
@@ -87,10 +87,14 @@ func (d *DispatchState) Dispatch(ctx context.Context, requestID, model, target s
 	i.jobs = append(i.jobs, Job{ID: requestID, Model: model, Started: time.Now().UTC()})
 	d.mu.Unlock()
 	demote := false
+	started := d.now()
+	var execution *executionResult
 	defer func() {
-		d.release(reserved, demote, event)
+		d.release(reserved, demote, event, execution)
 	}()
 	demote, event.Kind = execute(config.Instance{ID: reserved.instance.id, URL: reserved.instance.url}, reserved.backend)
+	completed := d.now()
+	execution = &executionResult{completed: completed, elapsed: completed.Sub(started)}
 	d.mu.Lock()
 	trace.step("executed")
 	d.mu.Unlock()

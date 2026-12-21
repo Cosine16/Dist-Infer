@@ -39,10 +39,21 @@ export function count(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function validMetrics(metrics: unknown) {
+  if (!isRecord(metrics)) return false;
+  const durations = [metrics.average_us, metrics.last_us];
+  return count(metrics.running) && count(metrics.succeeded) && count(metrics.failed) &&
+    count(metrics.canceled) && count(metrics.timeouts) && count(metrics.unavailable) &&
+    durations.every(value => value === undefined || value === null || count(value)) &&
+    (metrics.updated_at === undefined || metrics.updated_at === null || timestamp(metrics.updated_at)) &&
+    typeof metrics.stale === "boolean";
+}
+
 function validBackend(node: unknown) {
   return isRecord(node) && typeof node.instance_id === "string" &&
     typeof node.available === "boolean" && typeof node.probing === "boolean" &&
     count(node.capacity) && Number(node.capacity) > 0 &&
+    (node.metrics === undefined || validMetrics(node.metrics)) &&
     Array.isArray(node.probes) && node.probes.length <= 24 && node.probes.every(p =>
       isRecord(p) && timestamp(p.at) && typeof p.ok === "boolean") &&
     Array.isArray(node.jobs) && node.jobs.every(j =>

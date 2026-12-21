@@ -205,3 +205,11 @@ nav { flex-wrap: wrap; }
 .heartbeat { display: grid; gap: 5px; margin-block: 10px; font-size: 13px; }
 .heartbeat .row { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
 .identity h3, .identity small { overflow-wrap: anywhere; }
+
+.service-metrics { margin-top: 10px; font-size: 12px; }
+.no-active-instance { display: block; margin-top: 10px; }
+.service-metrics dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; }
+.service-metrics dl div { min-width: 0; }
+.service-metrics dt { color: #576b87; }
+.service-metrics dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.service-metrics div:last-child { grid-column: 1 / -1; }
