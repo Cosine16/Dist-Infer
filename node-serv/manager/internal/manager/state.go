@@ -17,6 +17,7 @@ import (
 )
 
 type Config struct {
+	DeviceKind  string            `json:"deviceKind,omitempty"`
 	Id          string            `json:"id"`
 	Listen      string            `json:"listen"`
 	Server      string            `json:"server"`

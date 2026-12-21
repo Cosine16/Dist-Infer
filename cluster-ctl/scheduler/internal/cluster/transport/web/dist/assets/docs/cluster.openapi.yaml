@@ -213,7 +213,18 @@ paths:
         default: {description: '400 参数错误；401/403 鉴权失败；404 不存在；409 冲突或容量风险；502/503 上游不可用'}
   /nodes/{nodeId}/heartbeat:
     post:
-      summary: 续租
+      summary: 续租并更新公开设备能力，兼容空请求体
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, arch, cpus]
+              properties:
+                kind: {type: string, enum: [board, pc, server]}
+                arch: {type: string, example: arm64}
+                cpus: {type: integer, minimum: 1, maximum: 65536}
       parameters:
         - {name: nodeId, in: path, required: true, schema: {type: string}}
       responses:
@@ -1082,6 +1093,14 @@ components:
         kind: {type: string, description: 公开事件代码}
         id: {type: string, description: 进程内请求 ID，与请求无关时为空}
         model: {type: string, description: 公开模型 ID，与模型无关时为空}
+    Heartbeat:
+      type: object
+      required: [seen, status]
+      properties:
+        seen: {type: string, format: date-time, description: Scheduler 最近接收有效注册、心跳或服务同步的时间}
+        status: {type: string, enum: [online, expired, offline], description: 仅表示节点通信状态，独立于推理服务可用性}
+        arch: {type: string}
+        cpus: {type: integer, description: 逻辑处理器数量}
     Device:
       type: object
       additionalProperties: false
@@ -1089,6 +1108,7 @@ components:
       properties:
         id: {type: string}
         label: {type: string}
+        heartbeat: {$ref: '#/components/schemas/Heartbeat'}
         kind: {type: string, enum: [pc, board, server]}
         tags:
           type: array
@@ -1172,8 +1192,12 @@ components:
       type: object
       properties:
         id: {type: string}
-        seen: {type: string}
+        seen: {type: string, format: date-time}
         online: {type: boolean}
+        status: {type: string, enum: [online, expired, offline]}
+        kind: {type: string, enum: [pc, board, server]}
+        arch: {type: string}
+        cpus: {type: integer}
     Register:
       type: object
       required: [id, token, port]

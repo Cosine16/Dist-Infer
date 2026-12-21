@@ -121,9 +121,11 @@ type ModelBackend struct {
 
 // MonitorConfig controls the single-instance browser monitor.
 type MonitorConfig struct {
-	Devices         []Device `json:"devices,omitempty"`
-	InstanceID      string   `json:"instance_id"`
-	RefreshInterval Duration `json:"refresh_interval"`
+	HeartbeatExpiry  Duration `json:"heartbeat_expiry"`
+	HeartbeatOffline Duration `json:"heartbeat_offline"`
+	Devices          []Device `json:"devices,omitempty"`
+	InstanceID       string   `json:"instance_id"`
+	RefreshInterval  Duration `json:"refresh_interval"`
 }
 
 // DebugConfig permits an authenticated administrator to start a debug
@@ -257,8 +259,10 @@ func Load(path string) (Config, error) {
 		HealthCheckTimeout:  Duration{Duration: DefaultHealthCheckTimeout},
 		ShutdownTimeout:     Duration{Duration: DefaultShutdownTimeout},
 		Monitor: MonitorConfig{
-			InstanceID:      DefaultMonitorInstanceID,
-			RefreshInterval: Duration{Duration: DefaultMonitorRefreshInterval},
+			HeartbeatExpiry:  Duration{Duration: 35 * time.Second},
+			HeartbeatOffline: Duration{Duration: 90 * time.Second},
+			InstanceID:       DefaultMonitorInstanceID,
+			RefreshInterval:  Duration{Duration: DefaultMonitorRefreshInterval},
 		},
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -568,6 +572,9 @@ func (c Config) validate() error {
 	}
 	if err := validateConfiguredDuration("monitor.refresh_interval", c.Monitor.RefreshInterval.Duration); err != nil {
 		return err
+	}
+	if c.Monitor.HeartbeatExpiry.Duration < time.Second || c.Monitor.HeartbeatOffline.Duration <= c.Monitor.HeartbeatExpiry.Duration {
+		return errors.New("monitor.heartbeat_expiry must be at least 1s and less than monitor.heartbeat_offline")
 	}
 	// The server write deadline covers the queue and debug waits, one execution
 	// timeout plus slack; compare through subtraction so the check itself

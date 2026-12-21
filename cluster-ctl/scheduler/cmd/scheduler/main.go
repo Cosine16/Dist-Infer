@@ -64,7 +64,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:    cfg.ListenAddress,
-		Handler: transport.Management(healthCtx, transport.NewHandler(cfg, state, registry, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), logger), state),
+		Handler: transport.Management(healthCtx, transport.NewHandler(cfg, state, registry, runtime.NewExecutor(cfg.ExecutionTimeout.Duration), logger), cfg.Monitor),
 		// Bound every request lifetime by the application context without
 		// per-request bookkeeping in the handler.
 		BaseContext:       func(net.Listener) context.Context { return requestCtx },

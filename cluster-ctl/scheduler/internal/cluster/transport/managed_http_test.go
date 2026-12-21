@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -26,7 +27,7 @@ func managedHTTP(t *testing.T) http.Handler {
 	cfg := loadTestConfig(t, `{"managed_only":true,"listen_address":"127.0.0.1:8080"}`)
 	state := scheduler.NewDispatchState(cfg)
 	chat := NewHandler(cfg, state, discovery.New(cfg, state), runtime.NewExecutor(5*time.Second), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	return Management(ctx, chat, state)
+	return Management(ctx, chat, cfg.Monitor)
 }
 
 func joinBackend(t *testing.T, h http.Handler, node string, b *recordingBackend, slots int) func(string) {
@@ -186,5 +187,37 @@ func TestManagedHTTPPair(t *testing.T) {
 	chat("six")
 	if len(remote.markers()) != before+1 {
 		t.Fatal("rotation did not recover")
+	}
+}
+
+func TestMonitorManagedHeartbeat(t *testing.T) {
+	h := managedHTTP(t)
+	joinBackend(t, h, "remote", newRecordingBackend(t, nil), 1)
+	token := strings.Repeat("remote", 32)
+	for i := 0; i < 2; i++ {
+		r := httptest.NewRequest("POST", "/api/v1/nodes/remote/heartbeat", strings.NewReader(`{"kind":"pc","arch":"amd64","cpus":8}`))
+		r.RemoteAddr = "127.0.0.1:12345"
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/monitor/status", nil))
+	var snapshot monitorStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Devices) != 1 || strings.Contains(w.Body.String(), token) {
+		t.Fatal("duplicate device or exposed credential")
+	}
+	d := snapshot.Devices[0]
+	if d.ID != "manager-remote" || d.Kind != "pc" || d.Heartbeat == nil || d.Heartbeat.Status != "online" || d.Heartbeat.CPUs != 8 || d.Heartbeat.Seen.IsZero() {
+		t.Fatal(d)
+	}
+	if len(d.Services) != 1 || d.Services[0].Instance != "manager:remote:one" || len(d.Services[0].Models) != 1 || d.Services[0].Models[0] != publicModel {
+		t.Fatal(d.Services)
 	}
 }

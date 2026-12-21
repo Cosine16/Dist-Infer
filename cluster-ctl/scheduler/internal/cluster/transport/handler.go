@@ -34,7 +34,7 @@ type handler struct {
 // constructor. Every request answers to its own incoming request context; the
 // process binds the application context through http.Server.BaseContext.
 // Use one handler per state so request IDs stay unique within its session.
-func NewHandler(cfg config.Config, state *scheduler.DispatchState, registry *discovery.Registry, executor inference.Backend, logger *slog.Logger) http.Handler {
+func NewHandler(cfg config.Config, state *scheduler.DispatchState, registry *discovery.Registry, executor inference.Backend, logger *slog.Logger) *handler {
 	if logger == nil {
 		logger = slog.Default()
 	}

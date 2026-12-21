@@ -201,3 +201,7 @@ textarea { flex: 1; font: inherit; border: none; resize: none; min-width: 0; }
 nav { flex-wrap: wrap; }
 .trace-link { padding: 0; color: #165acb; border: none; font: 13px monospace; }
 .trace-link:hover { text-decoration: underline; }
+
+.heartbeat { display: grid; gap: 5px; margin-block: 10px; font-size: 13px; }
+.heartbeat .row { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
+.identity h3, .identity small { overflow-wrap: anywhere; }

@@ -4,11 +4,17 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"time"
 )
 
 func Allowed(c Config) bool {
+	switch c.DeviceKind {
+	case "", "pc", "server", "board":
+	default:
+		return false
+	}
 	host, port, e := net.SplitHostPort(c.Listen)
 	listenPort, parseErr := strconv.Atoi(port)
 	if parseErr != nil || listenPort < 1024 || listenPort > 65535 || listenPort == c.FitPort {
@@ -52,13 +58,24 @@ func (m *Manager) syncNode() bool {
 	send := func(path string, body, out any) error {
 		return exchange(m.ctx, "POST", base+c.Id+"/"+path, token, body, out)
 	}
-	if !m.joined || send("heartbeat", nil, nil) != nil {
+	kind := c.DeviceKind
+	if kind == "" {
+		kind = "server"
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			kind = "pc"
+		}
+	}
+	report := map[string]any{"kind": kind, "arch": runtime.GOARCH, "cpus": runtime.NumCPU()}
+	if !m.joined || send("heartbeat", report, nil) != nil {
 		_, port, _ := net.SplitHostPort(c.Listen)
 		p, _ := strconv.Atoi(port)
 		if exchange(m.ctx, "POST", base+"register", os.Getenv("CLUSTER_JOIN_TOKEN"), map[string]any{"id": c.Id, "port": p, "tls": c.Certificate != "", "token": token}, nil) != nil {
 			return false
 		}
 		m.joined = true
+		if send("heartbeat", report, nil) != nil {
+			return false
+		}
 	}
 	m.Lock()
 	rows := []map[string]any{}

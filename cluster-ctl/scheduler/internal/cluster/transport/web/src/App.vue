@@ -67,7 +67,7 @@ onUnmounted(monitor.stop);
           <div><Icon name="server"/><span>可用后端</span><b>{{ nodes.length - failed.length }} / {{ nodes.length }}</b></div>
           <div><Icon name="play"/><span>执行中作业</span><b>{{ jobs.length }}</b></div>
           <div><Icon name="queue"/><span>排队请求</span><b>{{ waiting }}</b></div>
-          <div :class="{ danger: failed.length }"><Icon name="alert"/><span>不可用节点</span><b>{{ failed.length }}</b></div>
+          <div :class="{ danger: failed.length }"><Icon name="alert"/><span>不可用后端</span><b>{{ failed.length }}</b></div>
         </section>
         <DebugPanel v-if="debugging" :key="snapshot.session" :snapshot="snapshot" :queued="waiting" :executing="jobs.length" @close="debugging = false" />
         <Manager v-if="managing" :key="managing" :node="managing" @close="managing=''"/>

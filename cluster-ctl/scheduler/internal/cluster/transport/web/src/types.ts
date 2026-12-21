@@ -33,6 +33,12 @@ export interface Service {
 }
 
 export interface Device {
+  heartbeat?: {
+    status: "online" | "expired" | "offline";
+    seen: string;
+    arch?: string;
+    cpus?: number;
+  };
   id: string;
   label: string;
   kind: "pc" | "board" | "server";
