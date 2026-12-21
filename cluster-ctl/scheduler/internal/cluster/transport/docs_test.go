@@ -21,6 +21,13 @@ func TestEmbeddedDocs(t *testing.T) {
 			if err != nil || strings.ReplaceAll(string(source), "\r\n", "\n") != strings.ReplaceAll(res.Body.String(), "\r\n", "\n") {
 				t.Fatalf("%s out of sync; rebuild monitor: %v", file, err)
 			}
+			if file == "cluster.openapi.yaml" {
+				for _, path := range []string{"  /v1/chat/completions:", "  /monitor/status:", "  /debug:", "  /monitor/requests:"} {
+					if !strings.Contains(string(source), path) {
+						t.Errorf("cluster.openapi.yaml missing path %q", path)
+					}
+				}
+			}
 		}
 	}
 }

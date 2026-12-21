@@ -14,6 +14,22 @@ import (
 	"time"
 )
 
+func managerRequest(t *testing.T, handler http.Handler, method, path, body string, status int) map[string]any {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer test")
+	handler.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("%s %s: got status %d, want %d: %s", method, path, w.Code, status, w.Body.String())
+	}
+	var result map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatalf("%s %s: invalid JSON response: %v", method, path, err)
+	}
+	return result
+}
+
 func TestLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	c, e := Init(dir)
@@ -29,16 +45,7 @@ func TestLifecycle(t *testing.T) {
 	handler := m.Handler("test")
 	call := func(method, path, body string, code int) map[string]any {
 		t.Helper()
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer test")
-		handler.ServeHTTP(w, r)
-		if w.Code != code {
-			t.Fatalf("%s %d %s", path, w.Code, w.Body.String())
-		}
-		var v map[string]any
-		json.Unmarshal(w.Body.Bytes(), &v)
-		return v
+		return managerRequest(t, handler, method, path, body, code)
 	}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/system", nil))
@@ -115,5 +122,48 @@ func TestResume(t *testing.T) {
 	defer cancel()
 	if e = m.fetch(ctx, task, server.URL); e != nil || len(m.Models) != 1 {
 		t.Fatal(e)
+	}
+}
+
+func TestStartupDiagnostics(t *testing.T) {
+	var d startupDiagnostics
+	fmt.Fprint(&d, "private/path.gguf: token=secret")
+	if got := d.earlyExitFailure().Error(); got != "llama-server exited before becoming healthy" {
+		t.Fatal(got)
+	}
+	if got := d.startupTimeoutFailure().Error(); !strings.Contains(got, "timed out") {
+		t.Fatal(got)
+	}
+	fmt.Fprint(&d, strings.Repeat("x", 100000), "tensor data is not within the file")
+	fmt.Fprint(&d, " bounds, private/path.gguf")
+	if got := d.earlyExitFailure().Error(); !strings.Contains(got, "checksum") || strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
+	var healthy startupDiagnostics
+	healthy.ready.Store(true)
+	fmt.Fprint(&healthy, "model is corrupted or incomplete")
+	if healthy.corrupt {
+		t.Fatal("read post-start diagnostics")
+	}
+}
+
+func TestUnavailableInventory(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sync") {
+			if got := r.URL.Query()["unavailable"]; len(got) != 1 || got[0] != "recovering" {
+				t.Errorf("inventory %v", got)
+			}
+		}
+		fmt.Fprint(w, "{}")
+	}))
+	defer server.Close()
+	m := Manager{ctx: context.Background(), joined: true, cfg: Config{Server: server.URL, Id: "test"}}
+	m.Instances = map[string]Instance{
+		"a": {PublicModel: "recovering", Schedulable: true, Desired: true, Status: "starting"},
+		"b": {PublicModel: "removed", Schedulable: true, Status: "stopped"},
+		"c": {PublicModel: "private", Desired: true, Status: "running"},
+	}
+	if !m.syncNode() {
+		t.Fatal("sync failed")
 	}
 }

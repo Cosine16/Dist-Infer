@@ -19,9 +19,10 @@ import (
 //
 // The zero value is not usable; construct with NewDispatchState.
 type DispatchState struct {
-	debug   debugGate
-	managed map[string][]Managed
-	mu      sync.Mutex
+	debug       debugGate
+	managed     map[string][]Managed
+	knownModels map[string][]string // last full inventory per node, retained across lease expiry
+	mu          sync.Mutex
 
 	instances []*instanceState
 	byID      map[string]*instanceState
@@ -38,6 +39,8 @@ type DispatchState struct {
 // version implement the health gate from the same record.
 type instanceState struct {
 	owner      string
+	generation uint64
+	retired    bool // withdrawn while a lease is still running
 	discovered string
 	id         string
 	url        string
@@ -78,8 +81,7 @@ type queueEntry struct {
 	deadline time.Time
 	done     chan struct{}
 	result   dispatchResult
-	instance *instanceState
-	backend  string
+	reserved *lease
 }
 
 type dispatchResult int
@@ -93,8 +95,9 @@ const (
 
 // lease is a reserved execution slot on one instance. Dispatch owns its release.
 type lease struct {
-	instance *instanceState
-	backend  string
+	generation uint64
+	instance   *instanceState
+	backend    string
 }
 
 // NewDispatchState creates initially unavailable instances from a validated configuration.
@@ -132,15 +135,24 @@ func NewDispatchState(cfg config.Config) *DispatchState {
 	return state
 }
 
+func (d *DispatchState) modelRejectionLocked(modelID string) *Rejection {
+	queue := d.queues[modelID]
+	if queue == nil || len(queue.mappings) == 0 {
+
+		for _, models := range d.knownModels {
+			if slices.Contains(models, modelID) {
+				return &Rejection{"model_unavailable", "cluster model is temporarily unavailable"}
+			}
+		}
+		return &Rejection{"model_not_found", "cluster model is not configured"}
+	}
+	return nil
+}
+
 // acquire reserves execution capacity for one request of the given public
 // model, waiting in the model's FIFO queue when every mapped instance is
-// unhealthy or at capacity. The model's queue and mappings always come from
-// NewDispatchState, which builds them from normalized configuration. It
-// returns the reserved lease, the time spent waiting, or the public failure
-// that ends the request instead: 429 queue_full when the queue is full, 503
-// queue_timeout when the wait expires, 502 backend_unavailable when the
-// caller cancels while waiting, and 503 scheduler_shutting_down once shutdown
-// has begun.
+// unhealthy or at capacity. A withdrawn dynamic model has no routes:
+// reject immediately, distinguishing temporary loss from explicit removal.
 func (d *DispatchState) acquire(ctx context.Context, modelID, target string, trace *Trace) (*lease, time.Duration, *Rejection) {
 	if ctx.Err() != nil {
 		return nil, 0, canceledWait()
@@ -150,12 +162,20 @@ func (d *DispatchState) acquire(ctx context.Context, modelID, target string, tra
 		d.mu.Unlock()
 		return nil, 0, schedulerShuttingDown()
 	}
-	queue := d.queues[modelID]
-	if queue == nil {
-		// Unreachable: the handler only passes configured models. Fail closed
-		// instead of dereferencing a queue that was never built.
+	if rejection := d.modelRejectionLocked(modelID); rejection != nil {
 		d.mu.Unlock()
-		return nil, 0, &Rejection{"model_not_found", "cluster model is not configured"}
+		return nil, 0, rejection
+	}
+	queue := d.queues[modelID]
+	targetIndex := -1
+	if target != "" {
+		targetIndex = slices.IndexFunc(queue.mappings, func(m config.ModelBackend) bool {
+			return m.InstanceID == target
+		})
+		if targetIndex < 0 {
+			d.mu.Unlock()
+			return nil, 0, &Rejection{"model_not_found", "model unavailable on selected instance"}
+		}
 	}
 	// Canceled or expired waiters whose handlers have not resumed yet must not
 	// count as waiting: purge them under the same mutex, unlinking without
@@ -170,7 +190,14 @@ func (d *DispatchState) acquire(ctx context.Context, modelID, target string, tra
 	// A request may take capacity immediately only when no earlier request is
 	// still waiting; otherwise it queues behind them even if a slot is free.
 	if len(queue.entries) == 0 {
-		if reserved := d.reserveLocked(queue, target, trace, false); reserved != nil {
+		var reserved *lease
+		if targetIndex >= 0 {
+			offset := (targetIndex + len(queue.mappings) - queue.cursor%len(queue.mappings)) % len(queue.mappings)
+			reserved = d.reserveMappingLocked(queue, targetIndex, trace, offset, "pinned")
+		} else {
+			reserved = d.reserveLocked(queue, trace, false)
+		}
+		if reserved != nil {
 			d.mu.Unlock()
 			return reserved, 0, nil
 		}
@@ -227,7 +254,7 @@ func (d *DispatchState) acquire(ctx context.Context, modelID, target string, tra
 	case dispatchTimedOut:
 		return nil, waited(), queueTimeout()
 	}
-	return &lease{instance: entry.instance, backend: entry.backend}, waited(), nil
+	return entry.reserved, waited(), nil
 }
 
 // removeWaiting completes and unlinks a still-waiting entry under the mutex,
@@ -285,44 +312,48 @@ func (d *DispatchState) completeRemovedLocked(queue *modelQueueState, index int,
 // reserveLocked picks the next healthy instance with free capacity in
 // round-robin order over the model's configured mappings and reserves one
 // slot on it. It returns nil when no mapped instance can take work now.
-func (d *DispatchState) reserveLocked(queue *modelQueueState, target string, trace *Trace, queued bool) *lease {
+func (d *DispatchState) reserveLocked(queue *modelQueueState, trace *Trace, queued bool) *lease {
 	reason := "automatic"
-	if target != "" {
-		reason = "pinned"
-	} else if queued {
+	if queued {
 		reason = "capacity_available"
 	}
 	count := len(queue.mappings)
-	pinnedOffset := -1
+
 	for offset := 0; offset < count; offset++ {
 		index := (queue.cursor + offset) % count
-		mapping := queue.mappings[index]
-		if target != "" {
-			if mapping.InstanceID != target {
-				continue
-			}
-			pinnedOffset = offset
+		if reserved := d.reserveMappingLocked(queue, index, trace, offset, reason); reserved != nil {
+			return reserved
 		}
-		instance := d.byID[mapping.InstanceID]
-		if instance == nil || !instance.available || instance.inFlight >= instance.capacity {
-			continue
-		}
-		// Automatic mappings resolve the model during the last successful probe.
-		if mapping.BackendModel == "" {
-			mapping.BackendModel = instance.discovered
-		}
-		d.decisionLocked(trace, queue, target, offset, reason)
-		instance.inFlight++
-		queue.cursor = (index + 1) % count
-		return &lease{instance: instance, backend: mapping.BackendModel}
 	}
 	if !queued {
-		d.decisionLocked(trace, queue, target, pinnedOffset, reason)
+		d.decisionLocked(trace, queue, "", -1, reason)
 	} else if trace != nil {
 		// Repeated probes and unrelated releases can wake the same head indefinitely.
 		trace.Retries++
 	}
 	return nil
+}
+
+// reserveMappingLocked reserves the instance at one already validated mapping.
+func (d *DispatchState) reserveMappingLocked(queue *modelQueueState, index int, trace *Trace, offset int, reason string) *lease {
+	mapping := queue.mappings[index]
+	instance := d.byID[mapping.InstanceID]
+	if reason == "pinned" {
+		d.decisionLocked(trace, queue, mapping.InstanceID, offset, reason)
+	}
+	if instance == nil || !instance.available || instance.inFlight >= instance.capacity {
+		return nil
+	}
+	if reason != "pinned" {
+		d.decisionLocked(trace, queue, "", offset, reason)
+	}
+	// Automatic mappings resolve the model during the last successful probe.
+	if mapping.BackendModel == "" {
+		mapping.BackendModel = instance.discovered
+	}
+	instance.inFlight++
+	queue.cursor = (index + 1) % len(queue.mappings)
+	return &lease{instance: instance, backend: mapping.BackendModel, generation: instance.generation}
 }
 
 // release returns a lease, optionally demoting the instance first (the
@@ -333,16 +364,25 @@ func (d *DispatchState) release(reserved *lease, demote bool, event Event) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	instance := reserved.instance
+	// A late failure from before withdrawal must not demote a renewed endpoint.
+	demote = demote && reserved.generation == instance.generation
 	if demote {
 		instance.available = false
 		instance.healthVersion++
 	}
-	instance.jobs = slices.DeleteFunc(instance.jobs, func(j Job) bool { return j.ID == event.ID })
+	instance.jobs = slices.DeleteFunc(instance.jobs, func(j Job) bool {
+		return j.ID == event.ID
+	})
 	d.recordLocked(event)
 	if demote {
 		d.recordLocked(Event{Instance: instance.id, Kind: "demoted"})
 	}
 	instance.inFlight--
+	if d.removeRetiredIfIdleLocked(instance) {
+		d.instances = slices.DeleteFunc(d.instances, func(i *instanceState) bool {
+			return i == instance
+		})
+	}
 	d.dispatchAllLocked()
 }
 
@@ -381,12 +421,11 @@ func (d *DispatchState) dispatchNextLocked(queue *modelQueueState) bool {
 			d.completeRemovedLocked(queue, index, dispatchTimedOut)
 			continue
 		}
-		reserved := d.reserveLocked(queue, "", entry.trace, true)
+		reserved := d.reserveLocked(queue, entry.trace, true)
 		if reserved == nil {
 			return false
 		}
-		entry.instance = reserved.instance
-		entry.backend = reserved.backend
+		entry.reserved = reserved
 		d.completeRemovedLocked(queue, index, dispatchReserved)
 		return true
 	}

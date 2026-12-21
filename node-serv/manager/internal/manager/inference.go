@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"github.com/Cosine16/Dist-Infer/node-serv/manager/internal/inference"
 	"github.com/Cosine16/Dist-Infer/node-serv/manager/internal/profiles"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -90,15 +92,52 @@ func (m *Manager) action(i Instance, action string, force bool) (Task, error) {
 	}), nil
 }
 
-// Process.Wait is owned by watch. A drain waits for its acknowledgement.
+// Keep only enough overlap to recognize a diagnostic split across pipe writes.
+// Never forward process output to a task, log or API response.
+type startupDiagnostics struct {
+	ready   atomic.Bool
+	tail    []byte
+	corrupt bool
+}
+
+func (d *startupDiagnostics) Write(p []byte) (int, error) {
+	n := len(p)
+	if d.ready.Load() || d.corrupt {
+		return n, nil
+	}
+	const marker = "not within the file bounds"
+	const incomplete = "model is corrupted or incomplete"
+	data := append(d.tail, p...)
+	d.corrupt = bytes.Contains(data, []byte(marker)) || bytes.Contains(data, []byte(incomplete))
+	const overlap = max(len(marker), len(incomplete)) - 1
+	d.tail = append(d.tail[:0], data[max(0, len(data)-overlap):]...)
+	return n, nil
+}
+
+func (d *startupDiagnostics) startupTimeoutFailure() error {
+	return taskError("llama-server health check timed out during startup")
+}
+
+// Only read diagnostics after Wait has joined the stderr copier.
+func (d *startupDiagnostics) earlyExitFailure() error {
+	if d.corrupt {
+		return taskError("GGUF model is corrupt or incomplete; verify checksum or download again")
+	}
+	return taskError("llama-server exited before becoming healthy")
+}
+
+// Each process has one Wait caller. Startup failure or the running-process
+// watcher closes done after Wait completes so a drain can join the process.
 func (m *Manager) launch(ctx context.Context, i Instance, p profiles.Profile, model Model, attempt int) error {
 	cmd := exec.CommandContext(m.ctx, m.binary("llama-server"), inference.Arguments(m.modelPath(model.File), i.PublicModel, m.cfg.Bind, i.Port, p)...)
 	cmd.Env = childEnv()
+	var diagnostics startupDiagnostics
+	cmd.Stderr = &diagnostics
 	if e := cmd.Start(); e != nil {
 		m.Lock()
 		m.transition(i, "failed")
 		m.Unlock()
-		return e
+		return taskError("could not start llama-server process")
 	}
 	m.Lock()
 	m.processes[i.Id] = cmd
@@ -106,70 +145,84 @@ func (m *Manager) launch(ctx context.Context, i Instance, p profiles.Profile, mo
 	m.done[i.Id] = done
 	m.Unlock()
 	exited := make(chan struct{})
-	go func() { cmd.Wait(); close(exited) }()
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	var startupErr error
 	deadline := time.Now().Add(3 * time.Minute)
 	for ctx.Err() == nil && time.Now().Before(deadline) {
 		select {
 		case <-exited:
-			goto failed
+			startupErr = diagnostics.earlyExitFailure()
 		case <-time.After(400 * time.Millisecond):
 		}
-		if m.healthy(i) {
-			i.Active = &p
-			m.Lock()
-			m.transition(i, "running")
-			m.Unlock()
-			m.workers.Add(1)
-			go func() {
-				defer m.workers.Done()
-				for {
-					select {
-					case <-exited:
-						m.Lock()
-						cur := m.Instances[i.Id]
-						close(done)
-						if cur.Status == "draining" || cur.Status == "stopping" {
-							m.Unlock()
-							return
-						}
-						delete(m.processes, i.Id)
-						cur.Active = nil
-						if m.ctx.Err() == nil && cur.Desired && attempt < 2 {
-							m.transition(cur, "starting")
-							m.Unlock()
-							time.Sleep(time.Second)
-							m.launch(m.ctx, cur, p, model, attempt+1)
-							return
-						}
-						m.transition(cur, "failed")
-						m.save()
+		if startupErr != nil {
+			break
+		}
+		if !m.healthy(i) {
+			continue
+		}
+		diagnostics.ready.Store(true)
+		i.Active = &p
+		m.Lock()
+		m.transition(i, "running")
+		m.Unlock()
+		m.workers.Add(1)
+		go func() {
+			defer m.workers.Done()
+			for {
+				select {
+				case <-exited:
+					m.Lock()
+					cur := m.Instances[i.Id]
+					close(done)
+					if cur.Status == "draining" || cur.Status == "stopping" {
 						m.Unlock()
 						return
-					case <-time.After(4 * time.Second):
-						ok := m.healthy(i)
-						m.Lock()
-						cur := m.Instances[i.Id]
-						if cur.Status == "running" && !ok {
-							m.transition(cur, "unhealthy")
-						} else if cur.Status == "unhealthy" && ok {
-							m.transition(cur, "running")
-						}
-						m.Unlock()
 					}
+					delete(m.processes, i.Id)
+					cur.Active = nil
+					if m.ctx.Err() == nil && cur.Desired && attempt < 2 {
+						m.transition(cur, "starting")
+						m.Unlock()
+						time.Sleep(time.Second)
+						m.launch(m.ctx, cur, p, model, attempt+1)
+						return
+					}
+					m.transition(cur, "failed")
+					m.save()
+					m.Unlock()
+					return
+				case <-time.After(4 * time.Second):
+					ok := m.healthy(i)
+					m.Lock()
+					cur := m.Instances[i.Id]
+					if cur.Status == "running" && !ok {
+						m.transition(cur, "unhealthy")
+					} else if cur.Status == "unhealthy" && ok {
+						m.transition(cur, "running")
+					}
+					m.Unlock()
 				}
-			}()
-			return nil
-		}
+			}
+		}()
+		return nil
 	}
-	cmd.Process.Kill()
-	<-exited
-failed:
+	if startupErr == nil {
+		cmd.Process.Kill()
+		<-exited
+		startupErr = diagnostics.startupTimeoutFailure()
+	}
 	m.Lock()
 	delete(m.processes, i.Id)
 	close(done)
 	m.transition(i, "failed")
 	m.Unlock()
-	return conflict
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return startupErr
 }
 func (m *Manager) risky(size int64, p profiles.Profile) bool {
 	for _, i := range m.Instances {

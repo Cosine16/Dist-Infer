@@ -2,10 +2,113 @@ openapi: 3.1.0
 info:
   title: Dist Infer Cluster
   version: '1.0.0'
-  description: 注册用加入令牌，心跳与同步用节点令牌，其他节点操作用管理员令牌。监视接口只读，不需要令牌。
+  description: 注册节点使用加入令牌，心跳与同步使用节点令牌，其他节点管理操作使用管理员令牌。聊天和 Monitor 不需要管理令牌。
 servers: [{url: /api/v1}]
 security: [{bearer: []}]
 paths:
+  /v1/chat/completions:
+    post:
+      summary: 创建非流式聊天补全
+      description: 不需要管理令牌。不接受 query 参数或未列出的 JSON 字段，包括 stream。后端 HTTP 4xx/5xx 按原状态返回 backend_error。
+      servers: [{url: /}]
+      security: []
+      parameters:
+        - name: X-Backend-Instance
+          in: header
+          required: false
+          description: 可选的目标实例 ID。只能提供一次且不能为空，模型必须映射到该实例。
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChatRequest'}
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Completion'}
+        '400':
+          description: 请求无效时为 invalid_request_error；后端返回 HTTP 400 时为 backend_error。
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '404':
+          description: 公开模型不存在或未映射到目标实例，error.type 为 model_not_found。
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '405':
+          description: 方法不是 POST，error.type 为 invalid_request_error。
+          headers:
+            Allow: {description: 允许的方法, schema: {type: string, enum: [POST]}}
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '429':
+          description: 模型等待队列已满，error.type 为 queue_full。
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '502':
+          description: 连接失败或等待取消时为 backend_unavailable；后端响应无效时为 backend_error。
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503':
+          description: error.type 为 model_unavailable、instance_busy、queue_timeout 或 scheduler_shutting_down。
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '504':
+          description: 后端执行或响应读取超时，error.type 为 backend_timeout。
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /monitor/status:
+    get:
+      summary: Scheduler 与推理实例观测快照
+      description: 不需要管理令牌，不接受 query 参数。alive 和 ready 不代表推理后端健康。
+      security: []
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MonitorStatus'}
+        '400':
+          description: 使用了 query 参数，error.type 为 invalid_request_error。
+          headers:
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '405':
+          description: 方法不是 GET，error.type 为 invalid_request_error。
+          headers:
+            Allow: {description: 允许的方法, schema: {type: string, enum: [GET]}}
+            X-Request-ID: {$ref: '#/components/headers/RequestID'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /debug:
     get:
       summary: 查看管理员调试会话与等待请求
@@ -124,6 +227,12 @@ paths:
     post:
       summary: 全量同步可调度实例
       parameters:
+        - name: unavailable
+          in: query
+          description: 期望运行但暂不可用的公开模型名。与请求体合计最多 256 项，主动停止时移除。
+          style: form
+          explode: true
+          schema: {type: array, items: {type: string}}
         - {name: nodeId, in: path, required: true, schema: {type: string}}
       requestBody:
         required: true
@@ -796,6 +905,10 @@ paths:
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer}
+  headers:
+    RequestID:
+      description: Scheduler 生成的进程内请求 ID，成功和错误响应均返回。
+      schema: {type: string, pattern: '^req-[0-9a-f]{16}$'}
   parameters:
     MonitorSession:
       name: X-Monitor-Session
@@ -803,6 +916,201 @@ components:
       description: 原响应或监视快照中的进程标识，省略时查询当前进程
       schema: {type: string, pattern: '^[0-9a-f]{32}$'}
   schemas:
+    ChatRequest:
+      type: object
+      additionalProperties: false
+      required: [model, messages]
+      description: 可选字段省略时使用后端默认值，显式 null 无效。
+      properties:
+        model: {type: string, minLength: 1, description: 已配置的公开模型 ID}
+        messages:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/ChatMessage'}
+        top_k: {type: integer, minimum: 0}
+        top_p: {type: number, minimum: 0, maximum: 1}
+        min_p: {type: number, minimum: 0, maximum: 1}
+        repeat_penalty: {type: number, minimum: 0}
+        seed: {type: integer, minimum: -1}
+        max_tokens: {type: integer, minimum: 1}
+        temperature: {type: number, minimum: 0, maximum: 2}
+    ChatMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role: {type: string, enum: [system, user, assistant]}
+        content: {type: string, minLength: 1, description: 文本内容，不支持多模态数组}
+    Completion:
+      type: object
+      additionalProperties: false
+      required: [id, object, created, model, choices]
+      properties:
+        id:
+          type: string
+          pattern: '^chatcmpl-req-[0-9a-f]{16}$'
+          description: Scheduler 生成的响应 ID
+        object: {type: string, const: chat.completion}
+        created: {type: integer, format: int64, description: Unix 秒级时间戳}
+        model: {type: string, description: 请求中的公开模型 ID}
+        choices:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/CompletionChoice'}
+        usage:
+          $ref: '#/components/schemas/Usage'
+          description: 仅在后端提供 token 用量时返回
+    CompletionChoice:
+      type: object
+      additionalProperties: false
+      required: [index, message, finish_reason]
+      properties:
+        index: {type: integer}
+        message: {$ref: '#/components/schemas/CompletionMessage'}
+        finish_reason: {type: string, enum: [stop, length, content_filter]}
+    CompletionMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role: {type: string, const: assistant}
+        content: {type: string}
+    Usage:
+      type: object
+      additionalProperties: false
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      properties:
+        prompt_tokens: {type: integer}
+        completion_tokens: {type: integer}
+        total_tokens: {type: integer}
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [message, type]
+          properties:
+            message: {type: string}
+            type: {type: string, description: 可供客户端处理的公开错误代码}
+    MonitorStatus:
+      type: object
+      additionalProperties: false
+      required: [devices, streams, session, instance_id, alive, ready, observed_at, refresh_interval_ms, probe_interval_ms, configuration, backend_instances, events, waiting]
+      properties:
+        session: {type: string}
+        instance_id: {type: string, description: Scheduler 配置的公开实例 ID}
+        alive: {type: boolean, description: 状态接口已响应，不表示推理后端健康}
+        ready: {type: boolean, description: 配置已加载、HTTP 服务接受请求且尚未开始关闭排空，不表示推理后端健康}
+        observed_at: {type: string, format: date-time, description: UTC 观测时间，仅用于显示}
+        refresh_interval_ms: {type: integer, format: int64, minimum: 1, description: 静态配置的页面刷新周期，重启后才能改变}
+        probe_interval_ms: {type: integer, format: int64, minimum: 1, description: 静态配置的后端探测周期}
+        configuration: {$ref: '#/components/schemas/MonitorConfiguration'}
+        backend_instances:
+          type: array
+          items: {$ref: '#/components/schemas/BackendInstance'}
+        events:
+          type: array
+          maxItems: 100
+          description: 最近事件，按时间从旧到新排列
+          items: {$ref: '#/components/schemas/MonitorEvent'}
+        waiting:
+          type: object
+          description: 公开模型 ID 到当前等待请求数的映射
+          additionalProperties: {type: integer, minimum: 0}
+        devices:
+          type: array
+          items: {$ref: '#/components/schemas/Device'}
+        streams:
+          type: object
+          description: 已配置推流状态的设备 ID 到状态的映射，null 或缺失表示未知
+          additionalProperties:
+            anyOf: [{type: boolean}, {type: 'null'}]
+    MonitorConfiguration:
+      type: object
+      additionalProperties: false
+      required: [model_count, model_ids]
+      properties:
+        model_count: {type: integer, minimum: 0}
+        model_ids:
+          type: array
+          uniqueItems: true
+          description: 排序后的公开模型 ID，不含后端模型名或本地路径
+          items: {type: string}
+    BackendInstance:
+      type: object
+      additionalProperties: false
+      required: [instance_id, available, capacity, probing, probes, jobs]
+      properties:
+        instance_id: {type: string}
+        available: {type: boolean, description: 观测时的推理调度健康门控状态}
+        capacity: {type: integer, minimum: 1, description: 实例共享的执行并发上限}
+        probing: {type: boolean, description: 是否有正在执行的健康探测}
+        probes:
+          type: array
+          maxItems: 24
+          description: 最近完成的探测，按时间从旧到新排列
+          items: {$ref: '#/components/schemas/MonitorProbe'}
+        jobs:
+          type: array
+          description: 当前执行尝试，不代表已排队请求
+          items: {$ref: '#/components/schemas/MonitorJob'}
+    MonitorProbe:
+      type: object
+      additionalProperties: false
+      required: [at, ok]
+      properties:
+        at: {type: string, format: date-time}
+        ok: {type: boolean}
+    MonitorJob:
+      type: object
+      additionalProperties: false
+      required: [id, model, started]
+      properties:
+        id: {type: string, description: 进程内请求 ID}
+        model: {type: string, description: 公开模型 ID}
+        started: {type: string, format: date-time}
+    MonitorEvent:
+      type: object
+      additionalProperties: false
+      required: [at, instance, kind, id, model]
+      properties:
+        at: {type: string, format: date-time}
+        instance: {type: string, description: 公开实例 ID，与实例无关时为空}
+        kind: {type: string, description: 公开事件代码}
+        id: {type: string, description: 进程内请求 ID，与请求无关时为空}
+        model: {type: string, description: 公开模型 ID，与模型无关时为空}
+    Device:
+      type: object
+      additionalProperties: false
+      required: [id, label, kind, tags, parent, link, stream_configured, services]
+      properties:
+        id: {type: string}
+        label: {type: string}
+        kind: {type: string, enum: [pc, board, server]}
+        tags:
+          type: array
+          items: {type: string}
+        parent: {type: string, description: 上游设备 ID，没有上游时为空}
+        link: {type: string, description: 公开连接名称}
+        stream_configured: {type: boolean, description: 是否配置了推流状态源，不暴露状态地址}
+        services:
+          type: array
+          items: {$ref: '#/components/schemas/Service'}
+    Service:
+      type: object
+      additionalProperties: false
+      required: [instance, models, auto]
+      properties:
+        instance: {type: string, description: 公开实例 ID}
+        models:
+          type: array
+          description: 该实例的公开模型 ID
+          items: {type: string}
+        auto: {type: boolean, description: 是否使用自动模型识别}
+    Strings: {type: array, items: {type: string}}
     DebugView:
       type: object
       required: [session, revision, enabled, capacity, timeout_ms, rule, waiting]
@@ -837,7 +1145,7 @@ components:
         elapsed_us: {type: integer, minimum: 0}
         outcome:
           type: string
-          enum: [processing, completed, validation_rejected, queue_full, queue_timeout, instance_busy, scheduler_shutting_down, canceled, backend_error, backend_timeout, backend_unavailable, internal_error, debug_canceled, debug_timeout, debug_queue_full]
+          enum: [processing, completed, validation_rejected, model_unavailable, queue_full, queue_timeout, instance_busy, scheduler_shutting_down, canceled, backend_error, backend_timeout, backend_unavailable, internal_error, debug_canceled, debug_timeout, debug_queue_full]
     TraceStep:
       type: object
       required: [stage, elapsed_us]
@@ -858,7 +1166,6 @@ components:
               in_flight: {type: integer, minimum: 0}
               capacity: {type: integer, minimum: 0}
               reason: {type: string, enum: [unavailable, full, selected, unchecked, not_target]}
-    Strings: {type: array, items: {type: string}}
     Object:
       type: object
     Node:

@@ -62,12 +62,19 @@ func (m *Manager) syncNode() bool {
 	}
 	m.Lock()
 	rows := []map[string]any{}
+	params := url.Values{}
 	for _, i := range m.Instances {
 		if i.Status == "running" && i.Schedulable && i.Active != nil {
 			rows = append(rows, map[string]any{"id": i.Id, "port": i.Port, "publicModel": i.PublicModel, "capacity": i.Active.Startup.Parallel})
+		} else if i.Schedulable && i.Desired {
+			params.Add("unavailable", i.PublicModel)
 		}
 	}
 	m.Unlock()
 	var result struct{ Busy int }
-	return send("sync", rows, &result) == nil && result.Busy == 0
+	path := "sync"
+	if len(params) > 0 {
+		path += "?" + params.Encode()
+	}
+	return send(path, rows, &result) == nil && result.Busy == 0
 }
