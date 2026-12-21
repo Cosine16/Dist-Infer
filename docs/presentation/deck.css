@@ -1,0 +1,28 @@
+:root{--red:#a31926;--ink:#19212c;--gray:#586371}
+body{background:white}
+.reveal{font:32px/1.55 "Microsoft YaHei",sans-serif;color:var(--ink)}
+.reveal .slides section{height:100%;text-align:left;padding:0 66px;box-sizing:border-box}
+header,footer{display:flex;align-items:center;justify-content:space-between;font: bold 21px Consolas,monospace;letter-spacing:1px}
+header{height:78px;border-bottom:3px solid var(--red)}
+footer{position:absolute;bottom:0;left:66px;right:66px;height:62px;border-top:1px solid #bbc0c6;color:var(--gray);font-size:18px}
+main{height:570px;display:flex;flex-direction:column;justify-content:center;gap:30px}
+h1,h2,p{margin:0}h1{font:bold 134px/1.1 Arial;letter-spacing:-6px}h2{font-size:57px;line-height:1.25;letter-spacing:-2px}
+b,em,header span,.reveal a,.reveal .progress{color:var(--red);font-style:normal}
+small{font-size:24px;color:var(--gray)}
+code,pre{font:29px/1.6 Consolas,monospace}
+pre{border-left:6px solid var(--red);padding:20px 30px;background:#f5f5f3;margin:0}
+table{border-collapse:collapse;width:100%;font-size:29px}
+td{padding:15px 10px;border-bottom:1px solid #c8cdd2}td:first-child{color:var(--red);font-weight:bold;white-space:nowrap}
+blockquote{margin:0;padding:18px 28px;border-left:6px solid var(--red);background:#f5f5f3;font-size:37px}
+.screen{display:grid;grid-template-columns:700px 1fr;gap:38px;align-items:center}
+.screen img{width:100%;display:block;border:1px solid #ced6df}
+.screen p{margin:4px 0 18px;font-size:28px}
+.screen small{font-size:21px}
+.flow{display:flex;align-items:center;justify-content:space-between}
+.flow span{padding:25px 28px;text-align:center;border:2px solid #bfc5cd;min-width:225px}
+.flow .focus{border-color:var(--red);color:var(--red);font-weight:bold}
+.flow small{display:block;margin-top:9px;font-weight:normal}
+.launcher{background:#ecf3f9;color:#102846;padding:16px 26px;display:grid;grid-template-columns:240px 1fr;font:24px/2 "Microsoft YaHei"}
+.launcher strong{display:block;background:#dee9f3;padding-left:12px}
+.launcher p{background:white;margin-top:6px;padding:1px 18px}
+.launcher span{float:right;color:#0460a4}
