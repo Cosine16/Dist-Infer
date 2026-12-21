@@ -38,3 +38,24 @@ it("shows the configured link and sends only this conversation to the selected i
   expect(wrapper.text()).toContain("上下文 · 2 轮");
   wrapper.unmount();
 });
+
+it.each([["online", "在线"], ["expired", "心跳过期"], ["offline", "离线"]] as const)(
+  "renders %s independently of service readiness", async (status, label) => {
+    const seen = "2026-12-21T05:00:00Z";
+    const data = snapshot({ devices: [{
+      id: "manager-alpha", label: "alpha", kind: "board", tags: ["manager"],
+      parent: "", link: "", stream_configured: false,
+      heartbeat: {status, seen, arch: "arm64", cpus: 4},
+      services: [{instance: "manager:alpha:one", models: ["qwen"], auto: false}],
+    }] });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(data)));
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.get(".heartbeat").text()).toContain(label);
+    expect(wrapper.get(".heartbeat").text()).toContain("arm64 · 4 个逻辑处理器");
+    expect(wrapper.get("time").attributes("datetime")).toBe(seen);
+    expect(wrapper.text()).toContain("qwen");
+    expect(wrapper.get(".talk").attributes("disabled")).toBeDefined();
+    wrapper.unmount();
+  },
+);

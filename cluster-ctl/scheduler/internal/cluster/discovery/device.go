@@ -1,17 +1,22 @@
 package discovery
 
-import "github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
+import (
+	"time"
+
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
+)
 
 // Device describes a registered host using only public metadata.
 type Device struct {
-	ID               string    `json:"id"`
-	Label            string    `json:"label"`
-	Kind             string    `json:"kind"`
-	Tags             []string  `json:"tags"`
-	Parent           string    `json:"parent"`
-	Link             string    `json:"link"`
-	StreamConfigured bool      `json:"stream_configured"`
-	Services         []Service `json:"services"`
+	Heartbeat        *Heartbeat `json:"heartbeat,omitempty"`
+	ID               string     `json:"id"`
+	Label            string     `json:"label"`
+	Kind             string     `json:"kind"`
+	Tags             []string   `json:"tags"`
+	Parent           string     `json:"parent"`
+	Link             string     `json:"link"`
+	StreamConfigured bool       `json:"stream_configured"`
+	Services         []Service  `json:"services"`
 }
 
 // Service lists public model aliases for one registered instance.
@@ -51,4 +56,12 @@ func register(cfg config.Config) []Device {
 		views = append(views, v)
 	}
 	return views
+}
+
+// Heartbeat describes the last accepted Manager report, independent of service health.
+type Heartbeat struct {
+	Seen   time.Time `json:"seen"`
+	Status string    `json:"status"`
+	Arch   string    `json:"arch,omitempty"`
+	CPUs   int       `json:"cpus,omitempty"`
 }

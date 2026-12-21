@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -165,5 +166,37 @@ func TestUnavailableInventory(t *testing.T) {
 	}
 	if !m.syncNode() {
 		t.Fatal("sync failed")
+	}
+}
+
+func TestManagerHeartbeatOnJoin(t *testing.T) {
+	reports := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/nodes/edge/heartbeat" {
+			var report struct {
+				Kind, Arch string
+				CPUs       int
+			}
+			if err := json.NewDecoder(r.Body).Decode(&report); err != nil || report.Arch != runtime.GOARCH || report.CPUs != runtime.NumCPU() {
+				t.Errorf("invalid report: %+v, %v", report, err)
+			}
+			reports <- report.Kind
+		}
+		fmt.Fprint(w, "{}")
+	}))
+	defer server.Close()
+	m := Manager{ctx: context.Background(), cfg: Config{Server: server.URL, Id: "edge", DeviceKind: "board", Listen: "127.0.0.1:18080"}}
+	for i := 0; i < 2; i++ {
+		if !m.syncNode() {
+			t.Fatal("sync failed")
+		}
+		select {
+		case kind := <-reports:
+			if kind != "board" {
+				t.Fatal(kind)
+			}
+		default:
+			t.Fatal("missing heartbeat")
+		}
 	}
 }

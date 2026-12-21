@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func newManagedNodeFixture(t *testing.T) *managedNodeFixture {
 	state := scheduler.NewDispatchState(config.Config{})
 	f := &managedNodeFixture{
 		t:     t,
-		n:     &nodes{members: map[string]member{}, revoked: map[string]bool{}, state: state, admin: admin, join: join},
+		n:     &nodes{now: time.Now, stale: 35 * time.Second, offline: 90 * time.Second, members: map[string]member{}, revoked: map[string]bool{}, state: state, admin: admin, join: join},
 		state: state,
 		join:  join,
 		admin: admin,
@@ -56,7 +57,7 @@ func (f *managedNodeFixture) send(method, path, key, body string, code int) stri
 	w := httptest.NewRecorder()
 	f.n.serve(w, r)
 	if w.Code != code {
-		f.t.Fatalf("%s: got status %d, want %d", path, w.Code, code)
+		f.t.Errorf("%s: got status %d, want %d", path, w.Code, code)
 	}
 	return w.Body.String()
 }
@@ -192,5 +193,58 @@ func TestOtherNodeStillServesModel(t *testing.T) {
 	})
 	if denied != nil {
 		t.Fatal(denied)
+	}
+}
+
+func TestNodeHeartbeatLifecycle(t *testing.T) {
+	f := newManagedNodeFixture(t)
+	now := f.n.members["alpha"].Seen.Add(time.Second)
+	f.n.now = func() time.Time { return now }
+	f.n.stale = 12 * time.Second
+	f.n.offline = 28 * time.Second
+	check := func(status string, services int) {
+		t.Helper()
+		view, devices := f.n.observe()
+		if len(devices) != 1 || devices[0].Label != "alpha" || devices[0].Heartbeat.Status != status || len(devices[0].Services) != services {
+			t.Fatalf("devices: %+v", devices)
+		}
+		if status != "online" && len(view.BackendInstances) != 0 {
+			t.Fatal("expired route")
+		}
+	}
+	check("online", 0)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f.send("POST", "alpha/heartbeat", f.token, `{"kind":"board","arch":"arm64","cpus":4,"seen":"2099-01-01T00:00:00Z"}`, 200)
+		}()
+	}
+	wg.Wait()
+	check("online", 0)
+	view, devices := f.n.observe()
+	d := devices[0]
+	if !d.Heartbeat.Seen.Equal(now) || d.Kind != "board" || d.Heartbeat.CPUs != 4 || d.Heartbeat.Arch != "arm64" || len(view.BackendInstances) != 0 {
+		t.Fatal(d)
+	}
+	f.syncOnline()
+	now = now.Add(11 * time.Second)
+	f.send("POST", "alpha/heartbeat", f.token, "{}", 400)
+	f.send("POST", "alpha/sync", f.token, "invalid", 400)
+	check("online", 1)
+	now = now.Add(time.Second)
+	check("expired", 1)
+	f.reject("model_unavailable")
+	now = now.Add(16 * time.Second)
+	check("offline", 1)
+	f.send("POST", "alpha/heartbeat", f.token, "", 200)
+	check("online", 1)
+	f.reject("model_unavailable")
+	f.syncOnline()
+	check("online", 1)
+	f.send("DELETE", "alpha", f.admin, "", 204)
+	if _, devices := f.n.observe(); len(devices) != 0 {
+		t.Fatal("removed node retained")
 	}
 }

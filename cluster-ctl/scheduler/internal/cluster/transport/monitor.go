@@ -34,6 +34,7 @@ func monitorSubFS(dir string) fs.FS {
 }
 
 type monitorHandler struct {
+	nodes           *nodes
 	session         string
 	registry        *discovery.Registry
 	probeInterval   time.Duration
@@ -123,20 +124,20 @@ func (h monitorHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 	// snapshot is coherent: instances report in configured order and readiness
 	// flips to false once shutdown drain begins.
 	w.Header().Set("Cache-Control", "no-store")
-	view := h.state.Observe()
 	snap := h.registry.Snapshot()
+	var view scheduler.Observation
+	if h.nodes != nil {
+		var devices []discovery.Device
+		view, devices = h.nodes.observe()
+		snap.Devices = append(snap.Devices, devices...)
+	} else {
+		view = h.state.Observe()
+	}
 	ids := make([]string, 0, len(view.Waiting))
 	for id := range view.Waiting {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	for id, rows := range view.Managed {
-		d := discovery.Device{ID: "manager-" + id, Label: id, Kind: "server", Tags: []string{"manager"}, Services: []discovery.Service{}}
-		for _, row := range rows {
-			d.Services = append(d.Services, discovery.Service{Instance: row.ID, Models: []string{row.Model}})
-		}
-		snap.Devices = append(snap.Devices, d)
-	}
 	writeJSON(w, http.StatusOK, monitorStatus{
 		Session:         h.session,
 		Snapshot:        snap,

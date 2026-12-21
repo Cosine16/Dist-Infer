@@ -44,7 +44,7 @@ const rows = computed(() => tab.value === "异常处理" ? errors.value : logs.v
     </div>
     <template v-if="tab === '异常处理'">
       <p v-for="n in failed" :key="n.instance_id" class="warning"><strong>{{ n.instance_id }} · </strong>{{ diagnosis(n) }}</p>
-      <p v-if="!failed.length">所选范围内无不可用节点</p>
+      <p v-if="!failed.length">所选范围内无不可用后端</p>
       <small>历史异常可能已恢复。排队失败请核对可用节点和并发占用，推理失败可按请求 ID 查找调度器日志。</small>
     </template>
     <Requests v-if="tab === '请求追踪'" :snapshot="snapshot" :stale="stale" :initial-id="selected" :refresh-interval-ms="refreshIntervalMs" />

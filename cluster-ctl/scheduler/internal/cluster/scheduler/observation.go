@@ -39,12 +39,11 @@ type InstanceStatus struct {
 
 // Observation is a detached, consistent view of the dispatch state.
 type Observation struct {
-	Managed          map[string][]Managed `json:"-"`
-	BackendInstances []InstanceStatus     `json:"backend_instances"`
-	Events           []Event              `json:"events"`
-	Waiting          map[string]int       `json:"waiting"`
-	ObservedAt       time.Time            `json:"observed_at"`
-	Ready            bool                 `json:"ready"`
+	BackendInstances []InstanceStatus `json:"backend_instances"`
+	Events           []Event          `json:"events"`
+	Waiting          map[string]int   `json:"waiting"`
+	ObservedAt       time.Time        `json:"observed_at"`
+	Ready            bool             `json:"ready"`
 }
 
 // Observe copies bounded histories before callers encode them outside the lock.
@@ -56,10 +55,6 @@ func (d *DispatchState) Observe() Observation {
 		Waiting:          map[string]int{},
 		Events:           append([]Event{}, d.events...),
 		BackendInstances: make([]InstanceStatus, 0, len(d.instances)),
-	}
-	view.Managed = map[string][]Managed{}
-	for id, rows := range d.managed {
-		view.Managed[id] = slices.Clone(rows)
 	}
 	for _, i := range d.instances {
 		view.BackendInstances = append(view.BackendInstances, InstanceStatus{

@@ -214,6 +214,8 @@ func TestLoadRejectsInvalidConfiguration(t *testing.T) {
 		{"excessive body limit", `{"max_request_body_bytes":16777217,"backend":{"url":"http://127.0.0.1:1"},"models":[{"id":"a","backend_model":"b"}]}`},
 		{"blank monitor instance", `{"monitor":{"instance_id":" "},"backend":{"url":"http://127.0.0.1:1"},"models":[{"id":"a","backend_model":"b"}]}`},
 		{"monitor instance surrounding whitespace", `{"monitor":{"instance_id":" edge-a "},"backend":{"url":"http://127.0.0.1:1"},"models":[{"id":"a","backend_model":"b"}]}`},
+		{"invalid heartbeat order", `{"monitor":{"heartbeat_expiry":"1m","heartbeat_offline":"1m"},"managed_only":true}`},
+		{"zero heartbeat expiry", `{"monitor":{"heartbeat_expiry":"0s"},"managed_only":true}`},
 		{"zero monitor refresh", `{"monitor":{"refresh_interval":"0s"},"backend":{"url":"http://127.0.0.1:1"},"models":[{"id":"a","backend_model":"b"}]}`},
 		{"negative monitor refresh", `{"monitor":{"refresh_interval":"-1s"},"backend":{"url":"http://127.0.0.1:1"},"models":[{"id":"a","backend_model":"b"}]}`},
 		{"invalid monitor refresh", `{"monitor":{"refresh_interval":"often"},"backend":{"url":"http://127.0.0.1:1"},"models":[{"id":"a","backend_model":"b"}]}`},
@@ -351,13 +353,20 @@ func TestLoadMonitorConfiguration(t *testing.T) {
 		t.Errorf("Monitor defaults = %#v", defaults.Monitor)
 	}
 
+	if defaults.Monitor.HeartbeatExpiry.Duration != 35*time.Second || defaults.Monitor.HeartbeatOffline.Duration != 90*time.Second {
+		t.Fatal(defaults.Monitor)
+	}
 	explicit, err := Load(writeConfig(t, `{
-  "monitor": {"instance_id": "edge-scheduler-a", "refresh_interval": "250ms"},
+  "monitor": {"instance_id": "edge-scheduler-a", "refresh_interval": "250ms",
+              "heartbeat_expiry":"12s","heartbeat_offline":"28s"},
   "backend": {"url": "http://127.0.0.1:8081/v1/chat/completions"},
   "models": [{"id": "alias", "backend_model": "backend-name"}]
 }`))
 	if err != nil {
 		t.Fatalf("Load() explicit monitor error = %v", err)
+	}
+	if explicit.Monitor.HeartbeatExpiry.Duration != 12*time.Second || explicit.Monitor.HeartbeatOffline.Duration != 28*time.Second {
+		t.Fatal(explicit.Monitor)
 	}
 	if explicit.Monitor.InstanceID != "edge-scheduler-a" || explicit.Monitor.RefreshInterval.Duration != 250*time.Millisecond {
 		t.Errorf("Monitor = %#v", explicit.Monitor)

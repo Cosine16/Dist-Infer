@@ -152,6 +152,8 @@ Configuration is loaded and fully validated once at startup. Restart to change i
 | `health_check_timeout` | No | `"1s"`; positive Go duration string |
 | `shutdown_timeout` | No | `"15s"`; positive Go duration string. Bounds graceful process drain: queued waiters are woken immediately, in-flight requests get up to this long to finish before a hard stop cancels them |
 | `monitor.instance_id` | No | `"default"`; nonempty stable instance identity without surrounding whitespace |
+| `monitor.heartbeat_expiry` | No | `"35s"` (minimum `"1s"`). Withdraw managed routes at this age. |
+| `monitor.heartbeat_offline` | No | `"90s"`. Must exceed the expiry threshold. |
 | `monitor.refresh_interval` | No | `"5s"`; positive Go duration string |
 | `backends` | Yes | At least one static instance |
 | `backends[].id` | Yes | Unique public safe label: ASCII letters, digits, dots, underscores, and hyphens, with at least one letter or digit. IDs appear in monitor status and request logs |
@@ -359,3 +361,20 @@ A later ECS x86_64 loopback baseline (SmolLM2-135M, HTTP 200, one dispatch in 28
 Chat requests use round robin, not load-based selection. Streaming, tools, multimodal input and persistent inference jobs are not supported. Management authentication does not protect the chat endpoint.
 
 Linux: [ECS installation, packaging and releases](../../docs/guides/linux-release.md). Open the embedded API reference at `/docs/`.
+
+### Manager heartbeats
+
+The Manager uses the persistent `id` in its data directory's `config.json`.
+Set `"deviceKind": "board"` for a development board. Other choices are
+`pc` (default on Windows and macOS) and `server` (default elsewhere).
+The heartbeat includes the runtime architecture and logical CPU count.
+Managers that send empty heartbeats remain compatible.
+
+Each accepted registration, heartbeat or service sync renews the lease on
+the Scheduler's clock. Both thresholds measure time since that receipt.
+Allow for the Manager's 10-second reporting interval and network delays.
+At expiry the Scheduler withdraws routes and lets active requests drain.
+At the offline threshold the device remains visible with its last reported
+public services and model aliases. Only a fresh service sync can republish
+routes. A heartbeat alone never restores service readiness. Removing a node
+clears its inventory. Static devices have no Manager heartbeat.

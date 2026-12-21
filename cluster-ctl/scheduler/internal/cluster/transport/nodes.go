@@ -5,40 +5,71 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/discovery"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/scheduler"
+	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/config"
 )
 
+type capabilities struct {
+	Kind string `json:"kind"`
+	Arch string `json:"arch,omitempty"`
+	CPUs int    `json:"cpus,omitempty"`
+}
+
+func (c capabilities) valid() bool {
+	switch c.Kind {
+	case "board", "pc", "server":
+		return label.MatchString(c.Arch) && c.CPUs >= 1 && c.CPUs <= 65536
+	default:
+		return false
+	}
+}
+
 type member struct {
+	capabilities
+	Status            string `json:"status"`
+	services          []discovery.Service
 	ID                string    `json:"id"`
 	Seen              time.Time `json:"seen"`
 	Online            bool      `json:"online"`
 	host, base, token string
 }
+
 type nodes struct {
 	sync.Mutex
-	members     map[string]member
-	revoked     map[string]bool
-	state       *scheduler.DispatchState
-	admin, join string
-	insecure    bool
+	now            func() time.Time
+	stale, offline time.Duration
+	members        map[string]member
+	revoked        map[string]bool
+	state          *scheduler.DispatchState
+	admin, join    string
+	insecure       bool
 }
 
-func Management(ctx context.Context, next http.Handler, state *scheduler.DispatchState) http.Handler {
-	n := &nodes{members: map[string]member{}, revoked: map[string]bool{}, state: state, admin: os.Getenv("CLUSTER_ADMIN_TOKEN"), join: os.Getenv("CLUSTER_JOIN_TOKEN"), insecure: os.Getenv("CLUSTER_ALLOW_HTTP") == "1"}
+func Management(ctx context.Context, next *handler, cfg config.MonitorConfig) http.Handler {
+	n := &nodes{
+		members: map[string]member{}, revoked: map[string]bool{}, state: next.monitor.state,
+		now: time.Now, stale: cfg.HeartbeatExpiry.Duration, offline: cfg.HeartbeatOffline.Duration,
+		admin: os.Getenv("CLUSTER_ADMIN_TOKEN"), join: os.Getenv("CLUSTER_JOIN_TOKEN"),
+		insecure: os.Getenv("CLUSTER_ALLOW_HTTP") == "1",
+	}
 	if len(n.admin) < 24 || len(n.join) < 24 || n.admin == n.join {
 		return next
 	}
+	next.monitor.nodes = n
 	go func() {
-		tick := time.NewTicker(5 * time.Second)
+		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for {
 			select {
@@ -64,16 +95,57 @@ func Management(ctx context.Context, next http.Handler, state *scheduler.Dispatc
 		n.serve(w, r)
 	})
 }
+
 func (n *nodes) expire(now time.Time) {
 	n.Lock()
 	defer n.Unlock()
-	for id, v := range n.members {
-		if v.Online && now.Sub(v.Seen) > 35*time.Second {
-			v.Online = false
-			n.members[id] = v
-			n.state.ExpireNode(id)
-		}
+	n.expireLocked(now)
+}
+
+func (n *nodes) expireLocked(now time.Time) {
+	for _, v := range n.members {
+		n.expireMemberLocked(v, now)
 	}
+}
+
+func (n *nodes) expireMemberLocked(v member, now time.Time) {
+	age := now.Sub(v.Seen)
+	if age < n.stale || v.Status == "offline" {
+		return
+	}
+	if v.Online {
+		n.state.ExpireNode(v.ID)
+		v.Online = false
+		v.Status = "expired"
+	}
+	if age >= n.offline {
+		v.Status = "offline"
+	}
+	n.members[v.ID] = v
+}
+
+// Keep the last public inventory visible after routing has been withdrawn.
+func (n *nodes) observe() (scheduler.Observation, []discovery.Device) {
+	n.Lock()
+	defer n.Unlock()
+	n.expireLocked(n.now())
+	devices := make([]discovery.Device, 0, len(n.members))
+	for id, v := range n.members {
+		devices = append(devices, discovery.Device{
+			ID: "manager-" + id, Label: id, Kind: v.Kind, Tags: []string{"manager"}, Services: v.services,
+			Heartbeat: &discovery.Heartbeat{Seen: v.Seen.UTC(), Status: v.Status, Arch: v.Arch, CPUs: v.CPUs},
+		})
+	}
+	sort.Slice(devices, func(i, j int) bool { return devices[i].ID < devices[j].ID })
+	return n.state.Observe(), devices
+}
+
+func (n *nodes) renew(v member) member {
+	v.Seen = n.now()
+	v.Online = true
+	v.Status = "online"
+	n.members[v.ID] = v
+	return v
 }
 
 var label = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,191}$")
@@ -98,6 +170,11 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 			n.Unlock()
 		}
 	}()
+	if path == "" && r.Method == "GET" && auth(n.admin) {
+		n.expireLocked(n.now())
+	} else if v, found := n.members[id]; found {
+		n.expireMemberLocked(v, n.now())
+	}
 	v, ok := n.members[id]
 	if r.Method == "POST" && path == "register" {
 		if !auth(n.join) {
@@ -122,8 +199,8 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 		if b.TLS {
 			scheme = "https://"
 		}
-		v = member{b.ID, time.Now(), true, host, scheme + net.JoinHostPort(host, strconv.Itoa(b.Port)), b.Token}
-		n.members[b.ID] = v
+		v = n.renew(member{ID: b.ID, host: host, base: scheme + net.JoinHostPort(host, strconv.Itoa(b.Port)), token: b.Token,
+			capabilities: capabilities{Kind: "server"}, services: []discovery.Service{}})
 		n.state.RegisterNode(b.ID)
 		writeJSON(w, 200, v)
 		return
@@ -133,11 +210,21 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(401)
 			return
 		}
-		v.Seen = time.Now()
-		v.Online = true
-		n.members[id] = v
 		if route == "heartbeat" {
-			writeJSON(w, 200, v)
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(400)
+				return
+			}
+			if len(data) > 0 {
+				var report capabilities
+				if json.Unmarshal(data, &report) != nil || !report.valid() {
+					w.WriteHeader(400)
+					return
+				}
+				v.capabilities = report
+			}
+			writeJSON(w, 200, n.renew(v))
 			return
 		}
 		var items []struct {
@@ -151,7 +238,8 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if json.NewDecoder(r.Body).Decode(&items) != nil || len(items)+len(unavailable) > 256 {
+		data, err := io.ReadAll(r.Body)
+		if err != nil || json.Unmarshal(data, &items) != nil || items == nil || len(items)+len(unavailable) > 256 {
 			w.WriteHeader(400)
 			return
 		}
@@ -167,6 +255,11 @@ func (n *nodes) serve(w http.ResponseWriter, r *http.Request) {
 			seen[x.ID] = true
 			rows = append(rows, scheduler.Managed{ID: "manager:" + id + ":" + x.ID, URL: "http://" + net.JoinHostPort(host, strconv.Itoa(x.Port)) + "/v1/chat/completions", Model: x.PublicModel, Capacity: x.Capacity})
 		}
+		v.services = make([]discovery.Service, 0, len(rows))
+		for _, row := range rows {
+			v.services = append(v.services, discovery.Service{Instance: row.ID, Models: []string{row.Model}})
+		}
+		n.renew(v)
 		writeJSON(w, 200, map[string]int{"busy": n.state.Reconcile(id, rows, unavailable)})
 		return
 	}

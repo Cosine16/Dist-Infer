@@ -181,7 +181,7 @@ it("selects a node and filters live jobs, incidents and their recovery", async (
   expect(wrapper.get(".activity").text()).toContain("自动恢复");
   await wrapper.get(".primary").trigger("click");
   await flushPromises();
-  expect(wrapper.get(".activity").text()).toContain("无不可用节点");
+  expect(wrapper.get(".activity").text()).toContain("无不可用后端");
   expect(wrapper.get(".detail").text()).toContain("gpu-b");
   wrapper.unmount();
 });

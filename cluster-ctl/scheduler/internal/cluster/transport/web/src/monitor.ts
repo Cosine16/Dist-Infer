@@ -49,8 +49,15 @@ function validBackend(node: unknown) {
       isRecord(j) && timestamp(j.started) && typeof j.id === "string" && typeof j.model === "string");
 }
 
+function validHeartbeat(h: unknown) {
+  return isRecord(h) && timestamp(h.seen) &&
+    (h.status === "online" || h.status === "expired" || h.status === "offline") &&
+    (h.arch === undefined || typeof h.arch === "string") &&
+    (h.cpus === undefined || count(h.cpus));
+}
+
 function validDevice(d: unknown) {
-  return isRecord(d) && typeof d.id === "string" && typeof d.label === "string" &&
+  return isRecord(d) && (d.heartbeat === undefined || validHeartbeat(d.heartbeat)) && typeof d.id === "string" && typeof d.label === "string" &&
     (d.kind === "pc" || d.kind === "board" || d.kind === "server") &&
     typeof d.parent === "string" && typeof d.link === "string" &&
     typeof d.stream_configured === "boolean" && isStringArray(d.tags) &&
