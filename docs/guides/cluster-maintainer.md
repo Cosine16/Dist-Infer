@@ -48,6 +48,7 @@
 6. context 超时覆盖连接和响应体读取；客户端取消向 backend 传播。
 7. 后端响应大小限制、成功响应重建和公开错误分类。
 8. 请求日志中的 `dispatched` 只表示进入一次后端执行尝试，不表示成功，也不证明后端已完成。
+9. 聊天的 `X-Trace-ID`、追踪摘要和详情中的 `trace_id`、请求日志三者一致，由随机的 `X-Monitor-Session` 和进程内 `X-Request-ID` 组成；调用方不能指定，重启复用请求 ID 时仍可区分。日志的 `outcome` 与追踪终态一致。保留 `queue_ms`、`execution_ms`，实测微秒字段为 `queue_us`、`execution_us`；早期校验未测量排队时省略 `queue_us`，执行耗时和实例只在 `dispatched` 时记录。
 
 重点思考：连接中断时无法知道后端是否已经执行，因此“再试一次”不是无行为差别的安全操作。
 

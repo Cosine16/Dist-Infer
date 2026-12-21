@@ -7,23 +7,22 @@ import (
 	"github.com/Cosine16/Dist-Infer/cluster-ctl/scheduler/internal/cluster/inference"
 )
 
-func (h *handler) serveChat(writer http.ResponseWriter, r *http.Request, requestID string, attempt *inference.Attempt) {
-	reject := func(status int, message string) {
+func (h *handler) serveChat(writer http.ResponseWriter, r *http.Request, requestID string, attempt *inference.Attempt) (string, bool) {
+	reject := func(status int, message string) (string, bool) {
 		outcome := "validation_rejected"
 		if r.Context().Err() != nil {
 			outcome = "canceled"
 		}
 		h.chat.State.FinishTrace(requestID, outcome)
 		writeError(writer, status, "invalid_request_error", message)
+		return outcome, false
 	}
 	if r.Method != http.MethodPost {
 		writer.Header().Set("Allow", http.MethodPost)
-		reject(http.StatusMethodNotAllowed, "method must be POST")
-		return
+		return reject(http.StatusMethodNotAllowed, "method must be POST")
 	}
 	if r.URL.RawQuery != "" {
-		reject(http.StatusBadRequest, "query parameters are not supported")
-		return
+		return reject(http.StatusBadRequest, "query parameters are not supported")
 	}
 
 	body := http.MaxBytesReader(writer, r.Body, h.maxBody)
@@ -34,14 +33,12 @@ func (h *handler) serveChat(writer http.ResponseWriter, r *http.Request, request
 		if errors.As(err, &public) {
 			message = public.message
 		}
-		reject(http.StatusBadRequest, message)
-		return
+		return reject(http.StatusBadRequest, message)
 	}
 	service := h.chat
 	if targets := r.Header.Values("X-Backend-Instance"); len(targets) > 0 {
 		if len(targets) != 1 || targets[0] == "" {
-			reject(http.StatusBadRequest, "expected one instance")
-			return
+			return reject(http.StatusBadRequest, "expected one instance")
 		}
 		service.Target = targets[0]
 	}
@@ -59,4 +56,5 @@ func (h *handler) serveChat(writer http.ResponseWriter, r *http.Request, request
 	}
 	attempt.DebugWait = h.chat.State.FinishTrace(requestID, outcome)
 	writeChatResult(writer, result)
+	return outcome, true
 }
