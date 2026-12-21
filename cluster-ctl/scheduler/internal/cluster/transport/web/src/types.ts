@@ -12,6 +12,19 @@ export interface MonitorEvent {
   model: string;
 }
 
+export interface InstanceMetrics {
+  running: number;
+  succeeded: number;
+  failed: number;
+  canceled: number;
+  timeouts: number;
+  unavailable: number;
+  average_us?: number | null;
+  last_us?: number | null;
+  updated_at?: string | null;
+  stale: boolean;
+}
+
 export interface MonitorBackendInstance {
   instance_id: string;
   available: boolean;
@@ -19,6 +32,7 @@ export interface MonitorBackendInstance {
   probing: boolean;
   probes: { at: string; ok: boolean }[];
   jobs: Job[];
+  metrics?: InstanceMetrics;
 }
 
 export interface MonitorConfiguration {

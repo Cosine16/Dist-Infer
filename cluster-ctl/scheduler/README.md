@@ -217,6 +217,8 @@ The scheduler serves the Vue 3 + TypeScript browser page at `GET /`, its built a
 
 The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at`, `refresh_interval_ms`, a configuration summary containing only public model IDs and their count, and `backend_instances`: one entry per configured inference instance with its public `instance_id`, current `available` flag and execution and probe details, in configured order. `alive` means the status API responded; `ready` means configuration loaded, the HTTP service accepts requests, and shutdown drain has not begun — once drain starts, `ready` is false while the process can still respond. Neither value asserts inference-backend or model health; per-instance `available` reflects the health gate at observation time. Backend URLs, health paths, and backend model names are not exposed.
 
+Each instance's `metrics` is maintained by Scheduler in constant space. Execution duration starts immediately around the actual dispatch callback, excluding queueing, debug holds, and the client write. `running` comes from current jobs. `succeeded`, `failed`, and `canceled` are exclusive completed-execution counters; `timeouts` and `unavailable` are subsets of `failed`, not additional outcomes. Probes, demotion itself, queue denials, and cancellation before execution do not increment completion counters. `average_us` and `last_us` include every completed execution, including failure and cancellation. They and `updated_at` are absent before the first completion, while a measured zero is emitted as `0`. `updated_at` is the UTC completion time. `stale` uses Scheduler's monotonic clock and becomes true at least 60 seconds after the last completion: it labels an old sample, not backend health, and is independent of Manager heartbeats. Metrics survive same-instance service syncs and reset when an instance is removed or replaced; restart also clears them. The browser shows these values per service, distinguishes missing or empty samples from zero, and accepts snapshots from older Schedulers without `metrics`.
+
 ### 集群监视器
 
 在 `cluster-ctl/scheduler` 目录运行 `go run ./cmd/scheduler -config ./config.topology.json`，打开 http://127.0.0.1:18080/ 。
@@ -234,6 +236,7 @@ The snapshot contains the configured instance ID, `alive`, `ready`, `observed_at
 | --- | --- |
 | `probe_interval_ms` | 调度器配置的探测周期，单位毫秒 |
 | `backend_instances[].capacity`、`jobs` | 并发上限和执行尝试列表。每项含进程内请求 ID、公开模型名、UTC 开始时间。短作业结束后可在请求追踪中查看 |
+| `backend_instances[].metrics` | Scheduler 汇总的执行中、成功、失败、取消、超时、不可用计数及平均/最近微秒耗时。`stale` 只表示完成样本至少 60 秒未更新，不代表健康；与心跳状态独立 |
 | `backend_instances[].probing`、`probes` | 是否正在探测及最近 24 次已完成探测的时间和结果。较早启动的探测成功也可能因后续执行失败而不能恢复节点 |
 | `waiting` | 各公开模型的等待数。排队期间尚未分配节点 |
 | `events` | 最近 100 条可用性变化和调度结果，按时间从旧到新排列。只记录公开标识和事件代码，不保存请求正文、后端错误正文或私有地址 |

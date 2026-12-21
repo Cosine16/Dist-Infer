@@ -1053,7 +1053,7 @@ components:
     BackendInstance:
       type: object
       additionalProperties: false
-      required: [instance_id, available, capacity, probing, probes, jobs]
+      required: [instance_id, available, capacity, probing, probes, jobs, metrics]
       properties:
         instance_id: {type: string}
         available: {type: boolean, description: 观测时的推理调度健康门控状态}
@@ -1068,6 +1068,28 @@ components:
           type: array
           description: 当前执行尝试，不代表已排队请求
           items: {$ref: '#/components/schemas/MonitorJob'}
+        metrics: {$ref: '#/components/schemas/BackendInstanceMetrics'}
+    BackendInstanceMetrics:
+      type: object
+      additionalProperties: false
+      required: [running, succeeded, failed, canceled, timeouts, unavailable, stale]
+      properties:
+        running: {type: integer, format: int64, minimum: 0, description: 当前执行中的作业数，来自 jobs}
+        succeeded: {type: integer, format: int64, minimum: 0, description: 已完成成功执行数，与其他终态互斥}
+        failed: {type: integer, format: int64, minimum: 0, description: 已完成失败执行数，包含 timeouts 和 unavailable}
+        canceled: {type: integer, format: int64, minimum: 0, description: 实际执行后取消的数量；执行前取消不计数}
+        timeouts: {type: integer, format: int64, minimum: 0, description: failed 中的 backend_timeout 子集}
+        unavailable: {type: integer, format: int64, minimum: 0, description: failed 中的 backend_unavailable 子集}
+        average_us:
+          description: 所有已完成执行的平均微秒耗时；首次完成前缺失或为 null，实测零保留为 0
+          anyOf: [{type: integer, format: int64, minimum: 0}, {type: 'null'}]
+        last_us:
+          description: 最近已完成执行的微秒耗时；包含成功、失败和取消，首次完成前缺失或为 null
+          anyOf: [{type: integer, format: int64, minimum: 0}, {type: 'null'}]
+        updated_at:
+          description: 最近一次执行完成的 UTC 时间；首次完成前缺失或为 null
+          anyOf: [{type: string, format: date-time}, {type: 'null'}]
+        stale: {type: boolean, description: Scheduler 单调时钟距最近完成至少 60 秒，仅表示旧样本，不表示健康状态}
     MonitorProbe:
       type: object
       additionalProperties: false

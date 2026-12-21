@@ -29,12 +29,13 @@ type Probe struct {
 
 // InstanceStatus exposes public labels and recent probes in chronological order.
 type InstanceStatus struct {
-	InstanceID string  `json:"instance_id"`
-	Available  bool    `json:"available"`
-	Capacity   int     `json:"capacity"`
-	Probing    bool    `json:"probing"`
-	Probes     []Probe `json:"probes"`
-	Jobs       []Job   `json:"jobs"`
+	InstanceID string          `json:"instance_id"`
+	Available  bool            `json:"available"`
+	Capacity   int             `json:"capacity"`
+	Probing    bool            `json:"probing"`
+	Probes     []Probe         `json:"probes"`
+	Jobs       []Job           `json:"jobs"`
+	Metrics    InstanceMetrics `json:"metrics"`
 }
 
 // Observation is a detached, consistent view of the dispatch state.
@@ -50,8 +51,9 @@ type Observation struct {
 func (d *DispatchState) Observe() Observation {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now := d.now()
 	view := Observation{
-		ObservedAt: time.Now().UTC(), Ready: !d.draining,
+		ObservedAt: now.UTC(), Ready: !d.draining,
 		Waiting:          map[string]int{},
 		Events:           append([]Event{}, d.events...),
 		BackendInstances: make([]InstanceStatus, 0, len(d.instances)),
@@ -60,6 +62,7 @@ func (d *DispatchState) Observe() Observation {
 		view.BackendInstances = append(view.BackendInstances, InstanceStatus{
 			InstanceID: i.id, Available: i.available, Capacity: i.capacity, Probing: i.probing,
 			Probes: append([]Probe{}, i.probes...), Jobs: append([]Job{}, i.jobs...),
+			Metrics: i.metrics.observe(len(i.jobs), now),
 		})
 	}
 	for model, q := range d.queues {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import Icon from "./Icon.vue";
+import ServiceMetrics from "./ServiceMetrics.vue";
 import type { Device, Service, MonitorStatus } from "./types";
 
 const props = defineProps<{
@@ -50,6 +51,8 @@ const services = computed(() => props.device.services.map(service => ({
         </button>
         <small>{{ heartbeat ? "节点上报" : service.auto ? (node?.available ? "llama.cpp" : "等待 llama.cpp 识别") : "手动映射" }}
           · 并发 {{ node?.jobs.length ?? 0 }}/{{ node?.capacity ?? "—" }}</small>
+        <ServiceMetrics v-if="node" :metrics="node.metrics"/>
+        <small v-else class="no-active-instance">当前无活跃实例</small>
         <div v-if="service.models.length" class="row">
           <code>{{ service.models.join(" · ") }}</code>
           <button class="talk" :disabled="!ready || !node?.available" @click="$emit('chat', service)">

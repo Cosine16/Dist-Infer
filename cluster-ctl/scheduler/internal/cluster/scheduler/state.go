@@ -20,6 +20,7 @@ import (
 // The zero value is not usable; construct with NewDispatchState.
 type DispatchState struct {
 	debug       debugGate
+	now         func() time.Time
 	managed     map[string][]Managed
 	knownModels map[string][]string // last full inventory per node, retained across lease expiry
 	mu          sync.Mutex
@@ -56,6 +57,7 @@ type instanceState struct {
 	probing bool
 	probes  []Probe
 	jobs    []Job
+	metrics instanceMetrics
 }
 
 // modelQueueState is the FIFO waiting queue of one public model. Entries are
@@ -100,10 +102,17 @@ type lease struct {
 	backend    string
 }
 
+// executionResult is nil when a reservation ends before the callback completes.
+type executionResult struct {
+	completed time.Time
+	elapsed   time.Duration
+}
+
 // NewDispatchState creates initially unavailable instances from a validated configuration.
 func NewDispatchState(cfg config.Config) *DispatchState {
 	state := &DispatchState{
 		debug: debugGate{config: cfg.Debug, revision: 1},
+		now:   time.Now,
 
 		byID:   make(map[string]*instanceState, len(cfg.Instances)),
 		queues: make(map[string]*modelQueueState, len(cfg.Models)),
@@ -358,9 +367,10 @@ func (d *DispatchState) reserveMappingLocked(queue *modelQueueState, index int, 
 
 // release returns a lease, optionally demoting the instance first (the
 // executor's failure decision), and then offers freed capacity to waiting
-// requests. Demotion and the next selection happen under the same mutex, so a
-// demoted instance is never picked by the dispatch that follows.
-func (d *DispatchState) release(reserved *lease, demote bool, event Event) {
+// requests. A non-nil execution records its outcome and duration exactly when
+// its job is removed. Demotion and the next selection happen under the same
+// mutex, so a demoted instance is never picked by the dispatch that follows.
+func (d *DispatchState) release(reserved *lease, demote bool, event Event, execution *executionResult) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	instance := reserved.instance
@@ -370,9 +380,17 @@ func (d *DispatchState) release(reserved *lease, demote bool, event Event) {
 		instance.available = false
 		instance.healthVersion++
 	}
+	removed := false
 	instance.jobs = slices.DeleteFunc(instance.jobs, func(j Job) bool {
-		return j.ID == event.ID
+		if j.ID != event.ID {
+			return false
+		}
+		removed = true
+		return true
 	})
+	if removed && execution != nil {
+		instance.metrics.record(event.Kind, *execution)
+	}
 	d.recordLocked(event)
 	if demote {
 		d.recordLocked(Event{Instance: instance.id, Kind: "demoted"})
